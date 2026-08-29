@@ -13,6 +13,7 @@ create table if not exists devices (
   accuracy_m real not null default 15,
   battery_pct smallint not null default 80,
   status text not null default 'new' check (status in ('new', 'acknowledged', 'dispatched', 'resolved')),
+  note text,
   last_touch_at timestamptz not null default now(),
   last_motion_at timestamptz not null default now(),
   created_at timestamptz not null default now()

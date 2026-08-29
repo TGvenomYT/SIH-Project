@@ -9,6 +9,7 @@
   --stalled: #d99a3f;
   --cluster: #e2603f;
   --sos: #d6489a;
+  --bystander: #5b8def;
   --resolved: #5a6b64;
 }
 
@@ -132,6 +133,11 @@ body {
   border: 1px solid var(--resolved);
 }
 
+.dot-bystander {
+  background: var(--bystander);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--bystander) 25%, transparent);
+}
+
 .ring {
   width: 0.6rem;
   height: 0.6rem;
@@ -184,6 +190,18 @@ body {
 .cluster-card.card-sos {
   background: color-mix(in srgb, var(--sos) 10%, var(--bg));
   border-color: color-mix(in srgb, var(--sos) 35%, var(--panel-border));
+}
+
+.cluster-card.card-bystander {
+  background: color-mix(in srgb, var(--bystander) 10%, var(--bg));
+  border-color: color-mix(in srgb, var(--bystander) 35%, var(--panel-border));
+}
+
+.cluster-card .note {
+  margin-top: 0.35rem;
+  font-size: 0.78rem;
+  color: var(--ink);
+  font-style: italic;
 }
 
 .card-footer {
@@ -335,6 +353,18 @@ body {
   font-family: ui-sans-serif, system-ui, sans-serif;
 }
 
+.bystander-widget {
+  right: auto;
+  left: 1.25rem;
+  align-items: flex-start;
+}
+
+@media (max-width: 46rem) {
+  .bystander-widget {
+    left: 0.75rem;
+  }
+}
+
 .victim-toggle {
   background: var(--panel);
   color: var(--ink);
@@ -466,6 +496,81 @@ body {
   font-size: 0.72rem;
   color: var(--ink-faint);
   max-width: 11rem;
+}
+
+.bystander-body {
+  min-height: 0;
+  padding-top: 1.2rem;
+  padding-bottom: 1.2rem;
+}
+
+.bystander-form {
+  width: 100%;
+  align-items: stretch;
+  text-align: left;
+  gap: 0.6rem;
+}
+
+.bystander-lede {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.chip {
+  background: transparent;
+  color: var(--ink-soft);
+  border: 1px solid var(--panel-border);
+  border-radius: 999px;
+  padding: 0.3rem 0.7rem;
+  font-size: 0.7rem;
+  cursor: pointer;
+}
+.chip.active {
+  background: color-mix(in srgb, var(--bystander) 22%, transparent);
+  border-color: var(--bystander);
+  color: var(--ink);
+}
+
+.bystander-note {
+  width: 100%;
+  resize: none;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--panel-border);
+  border-radius: 0.4rem;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 0.8rem;
+  padding: 0.5rem 0.6rem;
+}
+.bystander-note:focus-visible {
+  outline: 2px solid var(--bystander);
+  outline-offset: 1px;
+}
+
+.sos-button-wide {
+  background: var(--bystander);
+  color: #06101f;
+  border: none;
+  border-radius: 0.4rem;
+  padding: 0.6rem 1rem;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.sos-button-wide:hover {
+  filter: brightness(1.08);
+}
+.sos-button-wide:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
 }
 
 .sos-armed {

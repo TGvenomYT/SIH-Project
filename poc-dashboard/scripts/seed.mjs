@@ -38,8 +38,14 @@ function jitterLng(lat, lng, meters) {
 }
 
 async function main() {
-  console.log('Clearing previous demo devices...');
-  const { error: delErr } = await supabase.from('devices').delete().like('label', 'Device-%');
+  console.log('Clearing previous demo data (seeded devices, past SOS/bystander demo rows)...');
+  // Reseeding used to only clear "Device-*" rows, leaving every bystander report
+  // and victim-app SOS from earlier rehearsals piled up on the map. This clears
+  // everything this app ever writes, since the table holds nothing else.
+  const { error: delErr } = await supabase
+    .from('devices')
+    .delete()
+    .or("label.like.Device-%,zone.eq.Live SOS,zone.eq.Bystander Report");
   if (delErr) {
     console.error(delErr);
     process.exit(1);

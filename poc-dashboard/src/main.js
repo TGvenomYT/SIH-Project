@@ -4,8 +4,16 @@ import L from 'leaflet';
 import { supabase } from './supabaseClient.js';
 import { classifyDevices, findClusters, haversineMeters } from './cluster.js';
 import './victimApp.js';
+import './bystanderApp.js';
 
-const COLORS = { active: '#4fb3ae', stalled: '#d99a3f', cluster: '#e2603f', sos: '#d6489a', resolved: '#5a6b64' };
+const COLORS = {
+  active: '#4fb3ae',
+  stalled: '#d99a3f',
+  cluster: '#e2603f',
+  sos: '#d6489a',
+  bystander: '#5b8def',
+  resolved: '#5a6b64',
+};
 
 const STATUS_FLOW = ['new', 'acknowledged', 'dispatched', 'resolved'];
 const STATUS_LABEL = { new: 'New', acknowledged: 'Acknowledged', dispatched: 'Team dispatched', resolved: 'Resolved' };
@@ -45,6 +53,12 @@ const markersLayer = L.layerGroup().addTo(map);
 let latestDevices = [];
 let mapFitted = false;
 
+function escapeHtml(str) {
+  const div = document.createElement('div');
+  div.textContent = str;
+  return div.innerHTML;
+}
+
 function renderAll(devices) {
   const now = new Date();
   const resolvedDevices = devices.filter((d) => d.status === 'resolved');
@@ -72,13 +86,16 @@ function renderAll(devices) {
   for (const d of classified) {
     const isClustered = clusteredIds.has(d.id);
     const isConfirmedSos = d.zone === 'Live SOS' && !isClustered;
+    const isBystanderReport = d.zone === 'Bystander Report' && !isClustered;
     const color = isConfirmedSos
       ? COLORS.sos
-      : isClustered
-        ? COLORS.cluster
-        : d.stalled
-          ? COLORS.stalled
-          : COLORS.active;
+      : isBystanderReport
+        ? COLORS.bystander
+        : isClustered
+          ? COLORS.cluster
+          : d.stalled
+            ? COLORS.stalled
+            : COLORS.active;
 
     // The dot marks the reported fix; this ring is the honest part — the OS's
     // own accuracy radius, not a claim that the victim is exactly at the dot.
@@ -93,7 +110,7 @@ function renderAll(devices) {
 
     const icon = L.divIcon({
       className: '',
-      html: `<div class="device-dot${isClustered || isConfirmedSos ? ' cluster-flagged' : ''}" style="width:14px;height:14px;background:${color};--pulse-color:${color}"></div>`,
+      html: `<div class="device-dot${isClustered || isConfirmedSos || isBystanderReport ? ' cluster-flagged' : ''}" style="width:14px;height:14px;background:${color};--pulse-color:${color}"></div>`,
       iconSize: [14, 14],
       iconAnchor: [7, 7],
     });
@@ -101,11 +118,14 @@ function renderAll(devices) {
     const marker = L.marker([d.lat, d.lng], { icon }).addTo(markersLayer);
     marker.bindPopup(
       `<b>${d.label}</b><br>${d.zone}<br>${d.lat.toFixed(5)}, ${d.lng.toFixed(5)}<br>battery ${d.battery_pct}%<br>still for ${Math.round(d.minutesStill)}m<br>±${Math.round(d.accuracy_m)}m accuracy` +
+        (d.note ? `<br>&ldquo;${escapeHtml(d.note)}&rdquo;` : '') +
         (isClustered
           ? `<br><b style="color:${COLORS.cluster}">distress cluster</b>`
           : isConfirmedSos
             ? `<br><b style="color:${COLORS.sos}">confirmed SOS (victim app)</b>`
-            : '')
+            : isBystanderReport
+              ? `<br><b style="color:${COLORS.bystander}">bystander report</b>`
+              : '')
     );
   }
 
@@ -170,6 +190,22 @@ function renderAll(devices) {
       )
       .join('');
   }
+
+  const bystanderDevices = classified.filter((d) => d.zone === 'Bystander Report' && !clusteredIds.has(d.id));
+  const bystanderListEl = document.getElementById('bystander-list');
+  if (bystanderDevices.length === 0) {
+    bystanderListEl.innerHTML = '<p class="empty-state">No bystander reports yet.</p>';
+  } else {
+    bystanderListEl.innerHTML = bystanderDevices
+      .map(
+        (d) => `<div class="cluster-card card-bystander">
+          <div class="zone">${d.lat.toFixed(5)}, ${d.lng.toFixed(5)}</div>
+          ${d.note ? `<div class="note">&ldquo;${escapeHtml(d.note)}&rdquo;</div>` : ''}
+          ${statusFooter([d.id], d.status)}
+        </div>`
+      )
+      .join('');
+  }
 }
 
 async function loadAndRender() {
@@ -189,6 +225,7 @@ async function loadAndRender() {
 loadAndRender();
 bindStatusActions('cluster-list');
 bindStatusActions('sos-list');
+bindStatusActions('bystander-list');
 
 supabase
   .channel('devices-changes')
@@ -210,7 +247,7 @@ simulateBtn.addEventListener('click', async () => {
   try {
     const now = new Date();
     const classified = classifyDevices(
-      latestDevices.filter((d) => d.status !== 'resolved' && d.zone !== 'Live SOS'),
+      latestDevices.filter((d) => d.status !== 'resolved' && d.zone !== 'Live SOS' && d.zone !== 'Bystander Report'),
       now
     );
     const activeByZone = new Map();

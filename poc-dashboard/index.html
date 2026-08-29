@@ -33,6 +33,7 @@
           <div class="legend-row"><span class="dot dot-stalled"></span> stalled — no touch/motion, alone</div>
           <div class="legend-row"><span class="dot dot-cluster"></span> distress cluster — 3+ stalled, same area</div>
           <div class="legend-row"><span class="dot dot-sos"></span> confirmed SOS — sent from the victim app</div>
+          <div class="legend-row"><span class="dot dot-bystander"></span> bystander report — reported on someone's behalf</div>
           <div class="legend-row"><span class="dot dot-resolved"></span> resolved — closed by a responder</div>
           <div class="legend-row"><span class="ring"></span> faint ring — reported GPS accuracy, not an exact position</div>
         </section>
@@ -41,6 +42,13 @@
           <h2>Active SOS</h2>
           <div id="sos-list" class="cluster-list">
             <p class="empty-state">No SOS signals right now.</p>
+          </div>
+        </section>
+
+        <section class="clusters">
+          <h2>Bystander reports</h2>
+          <div id="bystander-list" class="cluster-list">
+            <p class="empty-state">No bystander reports yet.</p>
           </div>
         </section>
 
@@ -64,6 +72,52 @@
       </aside>
 
       <main id="map"></main>
+
+      <div id="bystander-widget" class="victim-widget bystander-widget">
+        <button id="bystander-toggle" class="victim-toggle" type="button" aria-expanded="true">
+          Report someone <span id="bystander-toggle-icon">&#9660;</span>
+        </button>
+        <div id="bystander-phone" class="victim-phone">
+          <div class="phone-screen">
+            <div class="phone-status-bar">ANY NEARBY DEVICE &middot; NO ACCOUNT NEEDED</div>
+
+            <div class="phone-body bystander-body">
+              <div id="bystander-stage-form" class="sos-stage bystander-form">
+                <p class="bystander-lede">See someone who needs help nearby?</p>
+
+                <div class="chip-row" id="bystander-chips">
+                  <button type="button" class="chip" data-chip="Injured">Injured</button>
+                  <button type="button" class="chip" data-chip="Trapped">Trapped</button>
+                  <button type="button" class="chip" data-chip="Unconscious">Unconscious</button>
+                  <button type="button" class="chip" data-chip="Needs evacuation">Needs evacuation</button>
+                </div>
+
+                <textarea
+                  id="bystander-note"
+                  class="bystander-note"
+                  rows="2"
+                  maxlength="140"
+                  placeholder="Optional — anything responders should know"
+                ></textarea>
+
+                <button id="bystander-submit" class="sos-button-wide" type="button">Send report</button>
+                <p class="sos-hint">Uses your location as the nearest fix to them &mdash; no login needed.</p>
+              </div>
+
+              <div id="bystander-stage-sending" class="sos-stage hidden">
+                <div class="sos-spinner" aria-hidden="true"></div>
+                <p class="sos-status">Relaying via mesh&hellip;</p>
+              </div>
+
+              <div id="bystander-stage-sent" class="sos-stage hidden">
+                <div class="sos-check" aria-hidden="true">&#10003;</div>
+                <p class="sos-status">Report sent &mdash; visible to responders</p>
+                <button id="bystander-reset" class="sos-reset" type="button">Report another</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
 
       <div id="victim-widget" class="victim-widget">
         <button id="victim-toggle" class="victim-toggle" type="button" aria-expanded="true">
