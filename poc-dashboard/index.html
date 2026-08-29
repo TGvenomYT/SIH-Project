@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Flatline Mesh — POC</title>
+  </head>
+  <body>
+    <div id="app">
+      <aside id="sidebar">
+        <header class="brand">
+          <h1>Flatline Mesh</h1>
+          <p class="tagline">Distress-cluster detection over mock device telemetry</p>
+        </header>
+
+        <section class="summary">
+          <div class="stat">
+            <span class="stat-value" id="stat-total">0</span>
+            <span class="stat-label">devices</span>
+          </div>
+          <div class="stat">
+            <span class="stat-value" id="stat-stalled">0</span>
+            <span class="stat-label">stalled</span>
+          </div>
+          <div class="stat stat-alert">
+            <span class="stat-value" id="stat-clusters">0</span>
+            <span class="stat-label">clusters</span>
+          </div>
+        </section>
+
+        <section class="legend">
+          <div class="legend-row"><span class="dot dot-active"></span> active — touched or moved recently</div>
+          <div class="legend-row"><span class="dot dot-stalled"></span> stalled — no touch/motion, alone</div>
+          <div class="legend-row"><span class="dot dot-cluster"></span> distress cluster — 3+ stalled, same area</div>
+          <div class="legend-row"><span class="ring"></span> faint ring — reported GPS accuracy, not an exact position</div>
+        </section>
+
+        <section class="clusters">
+          <h2>Flagged clusters</h2>
+          <div id="cluster-list" class="cluster-list">
+            <p class="empty-state">No clusters detected yet.</p>
+          </div>
+        </section>
+
+        <section class="actions">
+          <button id="simulate-btn" type="button">Simulate flood event</button>
+          <p class="actions-note">Marks five nearby devices in one ward as suddenly stalled, live, through a real Postgres update.</p>
+        </section>
+
+        <footer class="params">
+          <span>stall ≥ 20m</span>
+          <span>radius ≤ 150m</span>
+          <span>min size 3</span>
+        </footer>
+      </aside>
+
+      <main id="map"></main>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
