@@ -3,8 +3,34 @@ import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
 import { supabase } from './supabaseClient.js';
 import { classifyDevices, findClusters, haversineMeters } from './cluster.js';
+import './victimApp.js';
 
-const COLORS = { active: '#4fb3ae', stalled: '#d99a3f', cluster: '#e2603f' };
+const COLORS = { active: '#4fb3ae', stalled: '#d99a3f', cluster: '#e2603f', sos: '#d6489a', resolved: '#5a6b64' };
+
+const STATUS_FLOW = ['new', 'acknowledged', 'dispatched', 'resolved'];
+const STATUS_LABEL = { new: 'New', acknowledged: 'Acknowledged', dispatched: 'Team dispatched', resolved: 'Resolved' };
+const NEXT_ACTION_LABEL = { new: 'Acknowledge', acknowledged: 'Dispatch team', dispatched: 'Mark resolved' };
+
+async function advanceStatus(ids, currentStatus, btn) {
+  const next = STATUS_FLOW[STATUS_FLOW.indexOf(currentStatus) + 1];
+  if (!next) return;
+  if (btn) btn.disabled = true;
+  const { error } = await supabase.from('devices').update({ status: next }).in('id', ids);
+  if (error) {
+    console.error(error);
+    alert('Could not update status — check the browser console.');
+    if (btn) btn.disabled = false;
+  }
+  // On success the realtime subscription re-fetches and re-renders with the new state.
+}
+
+function bindStatusActions(containerId) {
+  document.getElementById(containerId).addEventListener('click', (event) => {
+    const btn = event.target.closest('.advance-btn');
+    if (!btn) return;
+    advanceStatus(btn.dataset.ids.split(','), btn.dataset.status, btn);
+  });
+}
 
 const map = L.map('map', { zoomControl: true }).setView([13.02, 80.22], 11);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -21,7 +47,9 @@ let mapFitted = false;
 
 function renderAll(devices) {
   const now = new Date();
-  const classified = classifyDevices(devices, now);
+  const resolvedDevices = devices.filter((d) => d.status === 'resolved');
+  const activeDevices = devices.filter((d) => d.status !== 'resolved');
+  const classified = classifyDevices(activeDevices, now);
   const clusters = findClusters(classified);
   const clusteredIds = new Set(clusters.flat().map((d) => d.id));
 
@@ -29,9 +57,28 @@ function renderAll(devices) {
   clusterCirclesLayer.clearLayers();
   accuracyLayer.clearLayers();
 
+  for (const d of resolvedDevices) {
+    const icon = L.divIcon({
+      className: '',
+      html: `<div class="device-dot" style="width:10px;height:10px;background:transparent;border:2px solid ${COLORS.resolved}"></div>`,
+      iconSize: [10, 10],
+      iconAnchor: [5, 5],
+    });
+    L.marker([d.lat, d.lng], { icon, opacity: 0.7 })
+      .addTo(markersLayer)
+      .bindPopup(`<b>${d.label}</b><br>${d.zone}<br><b style="color:${COLORS.resolved}">resolved</b>`);
+  }
+
   for (const d of classified) {
     const isClustered = clusteredIds.has(d.id);
-    const color = isClustered ? COLORS.cluster : d.stalled ? COLORS.stalled : COLORS.active;
+    const isConfirmedSos = d.zone === 'Live SOS' && !isClustered;
+    const color = isConfirmedSos
+      ? COLORS.sos
+      : isClustered
+        ? COLORS.cluster
+        : d.stalled
+          ? COLORS.stalled
+          : COLORS.active;
 
     // The dot marks the reported fix; this ring is the honest part — the OS's
     // own accuracy radius, not a claim that the victim is exactly at the dot.
@@ -46,7 +93,7 @@ function renderAll(devices) {
 
     const icon = L.divIcon({
       className: '',
-      html: `<div class="device-dot${isClustered ? ' cluster-flagged' : ''}" style="width:14px;height:14px;background:${color}"></div>`,
+      html: `<div class="device-dot${isClustered || isConfirmedSos ? ' cluster-flagged' : ''}" style="width:14px;height:14px;background:${color};--pulse-color:${color}"></div>`,
       iconSize: [14, 14],
       iconAnchor: [7, 7],
     });
@@ -54,7 +101,11 @@ function renderAll(devices) {
     const marker = L.marker([d.lat, d.lng], { icon }).addTo(markersLayer);
     marker.bindPopup(
       `<b>${d.label}</b><br>${d.zone}<br>${d.lat.toFixed(5)}, ${d.lng.toFixed(5)}<br>battery ${d.battery_pct}%<br>still for ${Math.round(d.minutesStill)}m<br>±${Math.round(d.accuracy_m)}m accuracy` +
-        (isClustered ? `<br><b style="color:${COLORS.cluster}">distress cluster</b>` : '')
+        (isClustered
+          ? `<br><b style="color:${COLORS.cluster}">distress cluster</b>`
+          : isConfirmedSos
+            ? `<br><b style="color:${COLORS.sos}">confirmed SOS (victim app)</b>`
+            : '')
     );
   }
 
@@ -76,22 +127,47 @@ function renderAll(devices) {
     }).addTo(clusterCirclesLayer);
   }
 
-  document.getElementById('stat-total').textContent = classified.length;
+  document.getElementById('stat-total').textContent = devices.length;
   document.getElementById('stat-stalled').textContent = classified.filter((d) => d.stalled).length;
   document.getElementById('stat-clusters').textContent = clusters.length;
 
-  const listEl = document.getElementById('cluster-list');
+  function statusFooter(ids, status) {
+    const nextLabel = NEXT_ACTION_LABEL[status];
+    return `<div class="card-footer">
+      <span class="status-pill">${STATUS_LABEL[status] ?? status}</span>
+      ${nextLabel ? `<button type="button" class="advance-btn" data-ids="${ids.join(',')}" data-status="${status}">${nextLabel}</button>` : ''}
+    </div>`;
+  }
+
+  const clusterListEl = document.getElementById('cluster-list');
   if (clusters.length === 0) {
-    listEl.innerHTML = '<p class="empty-state">No clusters detected yet.</p>';
+    clusterListEl.innerHTML = '<p class="empty-state">No clusters detected yet.</p>';
   } else {
-    listEl.innerHTML = clusters
+    clusterListEl.innerHTML = clusters
       .map((group) => {
         const maxStill = Math.max(...group.map((d) => d.minutesStill));
         return `<div class="cluster-card">
           <div class="zone">${group[0].zone}</div>
           <div class="detail">${group.length} devices &middot; stalled up to ${Math.round(maxStill)}m</div>
+          ${statusFooter(group.map((d) => d.id), group[0].status)}
         </div>`;
       })
+      .join('');
+  }
+
+  const sosDevices = classified.filter((d) => d.zone === 'Live SOS' && !clusteredIds.has(d.id));
+  const sosListEl = document.getElementById('sos-list');
+  if (sosDevices.length === 0) {
+    sosListEl.innerHTML = '<p class="empty-state">No SOS signals right now.</p>';
+  } else {
+    sosListEl.innerHTML = sosDevices
+      .map(
+        (d) => `<div class="cluster-card card-sos">
+          <div class="zone">${d.label}</div>
+          <div class="detail">${d.lat.toFixed(5)}, ${d.lng.toFixed(5)} &middot; ±${Math.round(d.accuracy_m)}m</div>
+          ${statusFooter([d.id], d.status)}
+        </div>`
+      )
       .join('');
   }
 }
@@ -111,6 +187,8 @@ async function loadAndRender() {
 }
 
 loadAndRender();
+bindStatusActions('cluster-list');
+bindStatusActions('sos-list');
 
 supabase
   .channel('devices-changes')
@@ -131,7 +209,10 @@ simulateBtn.addEventListener('click', async () => {
   simulateBtn.disabled = true;
   try {
     const now = new Date();
-    const classified = classifyDevices(latestDevices, now);
+    const classified = classifyDevices(
+      latestDevices.filter((d) => d.status !== 'resolved' && d.zone !== 'Live SOS'),
+      now
+    );
     const activeByZone = new Map();
     for (const d of classified) {
       if (d.stalled) continue;

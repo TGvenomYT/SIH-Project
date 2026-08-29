@@ -8,6 +8,8 @@
   --active: #4fb3ae;
   --stalled: #d99a3f;
   --cluster: #e2603f;
+  --sos: #d6489a;
+  --resolved: #5a6b64;
 }
 
 * {
@@ -120,6 +122,16 @@ body {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--cluster) 25%, transparent);
 }
 
+.dot-sos {
+  background: var(--sos);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sos) 25%, transparent);
+}
+
+.dot-resolved {
+  background: transparent;
+  border: 1px solid var(--resolved);
+}
+
 .ring {
   width: 0.6rem;
   height: 0.6rem;
@@ -167,6 +179,45 @@ body {
   font-size: 0.76rem;
   color: var(--ink-soft);
   font-family: ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+.cluster-card.card-sos {
+  background: color-mix(in srgb, var(--sos) 10%, var(--bg));
+  border-color: color-mix(in srgb, var(--sos) 35%, var(--panel-border));
+}
+
+.card-footer {
+  margin-top: 0.55rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.status-pill {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 0.64rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-soft);
+}
+
+.advance-btn {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--ink);
+  border: 1px solid var(--panel-border);
+  border-radius: 0.3rem;
+  padding: 0.3rem 0.65rem;
+  font-size: 0.72rem;
+  cursor: pointer;
+  flex: none;
+}
+.advance-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+.advance-btn:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
 }
 
 .actions {
@@ -234,10 +285,10 @@ body {
 
 @keyframes pulse {
   0%, 100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--cluster) 55%, transparent);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--pulse-color, var(--cluster)) 55%, transparent);
   }
   50% {
-    box-shadow: 0 0 0 8px color-mix(in srgb, var(--cluster) 0%, transparent);
+    box-shadow: 0 0 0 8px color-mix(in srgb, var(--pulse-color, var(--cluster)) 0%, transparent);
   }
 }
 
@@ -267,5 +318,246 @@ body {
   #sidebar {
     width: 100%;
     max-height: 45vh;
+  }
+}
+
+/* ── Victim app mock (floating on the map, everything in one dashboard) ── */
+
+.victim-widget {
+  position: absolute;
+  right: 1.25rem;
+  bottom: 1.25rem;
+  z-index: 500;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.6rem;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+}
+
+.victim-toggle {
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--panel-border);
+  border-radius: 999px;
+  padding: 0.45rem 0.9rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+.victim-toggle:focus-visible {
+  outline: 2px solid var(--active);
+  outline-offset: 2px;
+}
+
+.victim-phone {
+  width: 15.5rem;
+  border-radius: 1.6rem;
+  background: #05100e;
+  border: 6px solid #1a2422;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+  transition: max-height 0.25s ease, opacity 0.2s ease;
+}
+.victim-phone.collapsed {
+  max-height: 0;
+  opacity: 0;
+  border-width: 0;
+  pointer-events: none;
+}
+
+.phone-screen {
+  display: flex;
+  flex-direction: column;
+}
+
+.phone-status-bar {
+  background: #0a1a17;
+  color: #6c8a84;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 0.6rem;
+  letter-spacing: 0.06em;
+  text-align: center;
+  padding: 0.4rem 0;
+}
+
+.phone-body {
+  padding: 1.6rem 1.2rem 1.4rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 15rem;
+}
+
+.sos-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.9rem;
+  text-align: center;
+}
+.sos-stage.hidden {
+  display: none;
+}
+
+.sos-button {
+  position: relative;
+  width: 7.5rem;
+  height: 7.5rem;
+  border-radius: 50%;
+  border: none;
+  background: color-mix(in srgb, var(--sos) 18%, #0a1a17);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.sos-button:focus-visible {
+  outline: 2px solid var(--sos);
+  outline-offset: 4px;
+}
+
+.sos-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+.sos-ring-bg {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.08);
+  stroke-width: 6;
+}
+.sos-ring-fg {
+  fill: none;
+  stroke: var(--sos);
+  stroke-width: 6;
+  stroke-linecap: round;
+  stroke-dasharray: 339.3;
+  stroke-dashoffset: 339.3;
+}
+.sos-ring-fg.filling {
+  transition: stroke-dashoffset 2.5s linear;
+  stroke-dashoffset: 0;
+}
+.sos-ring-fg.cancel {
+  stroke: var(--ink-faint);
+}
+.sos-ring-fg.cancel.filling {
+  transition: stroke-dashoffset 5s linear;
+  stroke-dashoffset: 0;
+}
+
+.sos-label {
+  position: relative;
+  color: var(--ink);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.3;
+}
+
+.sos-hint {
+  margin: 0;
+  font-size: 0.72rem;
+  color: var(--ink-faint);
+  max-width: 11rem;
+}
+
+.sos-armed {
+  color: var(--sos);
+  font-weight: 700;
+  font-size: 1rem;
+  letter-spacing: 0.06em;
+}
+
+.sos-cancel {
+  background: transparent;
+  color: var(--ink-soft);
+  border: 1px solid var(--panel-border);
+  border-radius: 999px;
+  padding: 0.4rem 1.1rem;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+.sos-cancel:hover {
+  border-color: var(--ink-soft);
+}
+
+.sos-spinner {
+  width: 2.4rem;
+  height: 2.4rem;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.12);
+  border-top-color: var(--stalled);
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.sos-status {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--ink-soft);
+}
+
+.sos-check {
+  width: 2.6rem;
+  height: 2.6rem;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--active) 25%, transparent);
+  color: var(--active);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.3rem;
+  font-weight: 700;
+}
+
+.sos-reset {
+  background: transparent;
+  color: var(--ink-faint);
+  border: none;
+  text-decoration: underline;
+  font-size: 0.72rem;
+  cursor: pointer;
+  padding: 0;
+}
+
+.phone-body.shake {
+  animation: shake 0.4s ease;
+}
+@keyframes shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-4px); }
+  40% { transform: translateX(4px); }
+  60% { transform: translateX(-3px); }
+  80% { transform: translateX(3px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .phone-body.shake {
+    animation: none;
+  }
+  .sos-ring-fg.filling,
+  .sos-ring-fg.cancel.filling {
+    transition: none;
+  }
+}
+
+@media (max-width: 46rem) {
+  .victim-widget {
+    right: 0.75rem;
+    bottom: 0.75rem;
+  }
+  .victim-phone {
+    width: 13rem;
   }
 }
