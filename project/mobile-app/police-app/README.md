@@ -175,7 +175,13 @@ untouched — not something this session created.
   (environment blocker, see above) — low risk, but flag before a demo if
   someone wants to double check.
 - No FCM push notifications (relies on Realtime + polling).
-- No SMS/mesh transport — `transport`/`hop_count` fields are rendered if
-  present but nothing in this app produces them yet (Exotel + LocalLink
-  mesh are both on hold for this MVP round).
+- No SMS transport — Exotel is still on hold, nothing produces
+  `transport = 'sms'` rows.
+- **Update 2026-09-01**: `transport`/`hop_count` are no longer purely
+  theoretical — victim-app's `MeshTransmissionService` now actually
+  produces `transport = 'mesh'` rows (see
+  `project/mobile-app/victim-app/README.md`), so this app's existing
+  display logic for that field has real data behind it. This app itself
+  still doesn't run any mesh code — it only displays what victim-app
+  relayed.
 - Risk-zone activation is read-only here by design (dashboard owns writes).

@@ -7,6 +7,13 @@ widgets in `poc-dashboard/`. "Flatline Mesh" is the internal codename for
 the three-layer detection concept (and why the DB tables are `fl_`-prefixed)
 — the app itself is branded **SafeSphere** everywhere user-facing.
 
+**Visual identity (2026-09-01)**: full redesign pass — Big Shoulders
+Display + Public Sans (self-hosted, `lib/theme/app_theme.dart`), a shared
+dark palette + "beacon" accent matching the website, a topographic contour
+background (`CustomPainter`), staggered entrance animations, and a
+floating glass nav bar. Shared with police-app and the website for one
+consistent product identity rather than four separate skins.
+
 ## Auth status
 
 `supabase.auth.signInAnonymously()` (the app's entire auth model — a
@@ -57,9 +64,52 @@ record.
   blank — see `.env.example`).
 - **Pluggable transport** (`lib/services/transmission_service.dart`): the
   actual send/cancel calls sit behind a `TransmissionService` interface.
-  Only `DirectTransmissionService` (straight Supabase RPC) is implemented
-  — Exotel SMS and BLE mesh (LocalLink) are on hold for this MVP, but
-  swapping them in later shouldn't require touching the SOS/bystander flow.
+  `DirectTransmissionService` (straight Supabase RPC) is the primary path,
+  always tried first. **Update 2026-09-01**: `MeshTransmissionService`
+  (`lib/services/mesh_transmission_service.dart`) is now the default
+  implementation wired into `SupabaseService.transmission` — see "Mesh
+  transport" below. Exotel SMS is still on hold; `fl_sms_fallback_log`
+  exists in the schema but nothing produces rows in it yet.
+
+## Mesh transport (2026-09-01)
+
+`MeshTransmissionService` wraps `DirectTransmissionService` rather than
+replacing it: `reportIncident()` always tries Direct first (6s timeout);
+only on failure does it hand the payload to any connected mesh peers. This
+is a **purpose-built minimal mesh for SafeSphere** (Google Nearby
+Connections — real offline BLE/WiFi peer-to-peer, no internet involved),
+**not** the separate LocalLink/bitchat-fork app's engine bridged in —
+that codebase is large, separately-versioned, and wasn't judged safe to
+merge into a victim-facing emergency path under this deadline. See
+`project/docs/third-party-apis.md` for the reasoning.
+
+- Every device advertises **and** discovers simultaneously from app launch
+  (`HomeScreen._initDevice()`) — every install is a potential relay, not
+  just a potential sender.
+- Packets carry a client-generated incident UUID, `hop_count`, and `ttl`;
+  a relay device that has connectivity delivers on the origin's behalf and
+  patches `transport = 'mesh'` + the real hop count onto the row. A relay
+  device with no connectivity either decrements `ttl` and re-broadcasts.
+- Dedup is by incident id (`_seenIncidentIds`) — a packet arriving via
+  multiple peers only gets acted on once, and combines with
+  `fl_report_incident`'s existing idempotent upsert so no new server-side
+  work was needed for duplicate-delivery safety.
+- A `StatusChip` on the SOS idle screen shows live peer count
+  ("LocalLink mesh · scanning for peers" / "· N peers nearby") so the
+  feature is visibly real in the UI, not an invisible background service.
+
+**Verified**: real Android permission flow (Bluetooth + nearby-devices
+dialogs), live peer-count updates in the UI, and the existing direct SOS
+flow working unchanged through the new transport wrapper — all on a
+single emulator. **Not yet verified**: an actual packet hopping between
+two physical Android phones. Emulators have no real Bluetooth radio to
+test that with — this needs real hardware before it's demo-ready, not
+just build-ready.
+
+**Not built**: mesh-relayed cancel (report relays, cancel doesn't yet —
+scope cut, not an oversight; a cancel that can't reach the server is
+already handled honestly server-side via `cancel_requested_at`), and
+packet encryption (mesh payloads are plain JSON today).
 
 ## Running it
 
@@ -205,9 +255,9 @@ All four verified: `flutter analyze` clean, `flutter test` passes,
 
 ## Known gaps / simplifications
 
-- No BLE mesh (LocalLink) or SMS (Exotel) transport — direct
-  WiFi/cellular only, matching the team's explicit "hold Exotel/mesh
-  complexity for MVP" call.
+- No SMS (Exotel) transport — still fully deferred, no code exists.
+- Mesh transport (see above) covers report only, not cancel; no
+  encryption; not yet verified on real two-phone hardware.
 - Zone assignment is a manual first-launch picker, not geofencing.
 - App icon/launcher assets are still Flutter's default — no SafeSphere
   branding assets yet, just the in-app `android:label` and UI text.
