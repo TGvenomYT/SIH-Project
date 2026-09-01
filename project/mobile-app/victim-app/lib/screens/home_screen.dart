@@ -43,6 +43,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() => _deviceId = id);
 
+    // LocalLink mesh: every victim-app device also advertises/discovers as
+    // a relay node, whether or not it ever needs to send its own SOS —
+    // that's what lets a device with connectivity carry someone else's
+    // incident the last mile. Best-effort: a device that never grants the
+    // Bluetooth/nearby permissions just falls back to direct-only, silently.
+    unawaited(widget.supabaseService.transmission.start('SafeSphere-$id'));
+
     // Layer-1 passive telemetry: last_touch_at bumps on real app foreground
     // interaction (see didChangeAppLifecycleState below); last_motion_at
     // bumps from a lightweight accelerometer threshold, both on a shared

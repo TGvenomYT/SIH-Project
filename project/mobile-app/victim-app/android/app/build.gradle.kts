@@ -6,7 +6,9 @@ plugins {
 
 android {
     namespace = "com.flatlinemesh.victim_app"
-    compileSdk = flutter.compileSdkVersion
+    // permission_handler_android (needed for the LocalLink mesh integration's
+    // runtime Bluetooth/nearby permissions) requires compileSdk 37+.
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {

@@ -230,6 +230,15 @@ class _SosTabState extends State<SosTab> with SingleTickerProviderStateMixin {
       mainAxisSize: MainAxisSize.min,
       children: [
         StatusChip(label: 'Monitoring · ${widget.zone}'),
+        const SizedBox(height: 10),
+        ValueListenableBuilder<int>(
+          valueListenable: widget.supabaseService.transmission.peerCount,
+          builder: (context, count, _) => StatusChip(
+            label: count > 0
+                ? 'LocalLink mesh · $count peer${count == 1 ? '' : 's'} nearby'
+                : 'LocalLink mesh · scanning for peers',
+          ),
+        ),
         const SizedBox(height: 24),
         AnimatedBuilder(
           animation: _pulseController,

@@ -4,7 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/incident.dart';
 import '../models/safe_point.dart';
 import '../models/risk_zone.dart';
-import 'transmission_service.dart';
+import 'mesh_transmission_service.dart';
 
 /// Anonymous-session identity + fl_devices telemetry + safe-point/risk-zone
 /// reads. Anonymous auth is signed in exactly once and then persists forever
@@ -12,7 +12,7 @@ import 'transmission_service.dart';
 /// password screen.
 class SupabaseService {
   final SupabaseClient client = Supabase.instance.client;
-  late final TransmissionService transmission = DirectTransmissionService(client);
+  late final MeshTransmissionService transmission = MeshTransmissionService(client);
 
   static const _deviceIdKey = 'fl_device_id';
 
