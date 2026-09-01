@@ -3,6 +3,14 @@ import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
 import { supabase } from './supabaseClient.js';
 import { classifyDevices, findClusters, haversineMeters } from './cluster.js';
+import {
+  fetchSafePoints,
+  addSafePoint,
+  deleteSafePoint,
+  subscribeSafePoints,
+  SAFE_POINT_ICONS,
+  SAFE_POINT_LABEL,
+} from './safePoints.js';
 import './victimApp.js';
 import './bystanderApp.js';
 
@@ -49,14 +57,24 @@ L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
 const accuracyLayer = L.layerGroup().addTo(map);
 const clusterCirclesLayer = L.layerGroup().addTo(map);
 const markersLayer = L.layerGroup().addTo(map);
+const safePointsLayer = L.layerGroup().addTo(map);
 
 let latestDevices = [];
+let latestSafePoints = [];
 let mapFitted = false;
+let placementMode = null; // 'shelter' | 'hospital' | null
 
 function escapeHtml(str) {
   const div = document.createElement('div');
   div.textContent = str;
   return div.innerHTML;
+}
+
+// The Geolocation API never labels its own source — this is the standard
+// heuristic: a fix this tight basically has to come from a real GPS chip,
+// anything looser is WiFi/cell-tower/IP positioning (e.g. a laptop with no GPS).
+function fixQuality(accuracyM) {
+  return accuracyM <= 50 ? 'GPS-quality fix' : 'coarse, network-based fix';
 }
 
 function renderAll(devices) {
@@ -117,7 +135,7 @@ function renderAll(devices) {
 
     const marker = L.marker([d.lat, d.lng], { icon }).addTo(markersLayer);
     marker.bindPopup(
-      `<b>${d.label}</b><br>${d.zone}<br>${d.lat.toFixed(5)}, ${d.lng.toFixed(5)}<br>battery ${d.battery_pct}%<br>still for ${Math.round(d.minutesStill)}m<br>±${Math.round(d.accuracy_m)}m accuracy` +
+      `<b>${d.label}</b><br>${d.zone}<br>${d.lat.toFixed(5)}, ${d.lng.toFixed(5)}<br>battery ${d.battery_pct}%<br>still for ${Math.round(d.minutesStill)}m<br>±${Math.round(d.accuracy_m)}m accuracy (${fixQuality(d.accuracy_m)})` +
         (d.note ? `<br>&ldquo;${escapeHtml(d.note)}&rdquo;` : '') +
         (isClustered
           ? `<br><b style="color:${COLORS.cluster}">distress cluster</b>`
@@ -184,7 +202,7 @@ function renderAll(devices) {
       .map(
         (d) => `<div class="cluster-card card-sos">
           <div class="zone">${d.label}</div>
-          <div class="detail">${d.lat.toFixed(5)}, ${d.lng.toFixed(5)} &middot; ±${Math.round(d.accuracy_m)}m</div>
+          <div class="detail">${d.lat.toFixed(5)}, ${d.lng.toFixed(5)} &middot; ±${Math.round(d.accuracy_m)}m (${fixQuality(d.accuracy_m)})</div>
           ${statusFooter([d.id], d.status)}
         </div>`
       )
@@ -208,6 +226,145 @@ function renderAll(devices) {
   }
 }
 
+function renderSafePoints(points) {
+  safePointsLayer.clearLayers();
+
+  for (const p of points) {
+    const icon = L.divIcon({
+      className: '',
+      html: `<div class="safe-point-pin safe-point-${p.type}">${SAFE_POINT_ICONS[p.type]}</div>`,
+      iconSize: [26, 26],
+      iconAnchor: [13, 13],
+    });
+    L.marker([p.lat, p.lng], { icon })
+      .addTo(safePointsLayer)
+      .bindPopup(
+        `<b>${escapeHtml(p.name)}</b><br>${SAFE_POINT_LABEL[p.type]}${p.capacity ? ` &middot; capacity ${p.capacity}` : ''}<br>` +
+          `<button type="button" class="safe-point-delete" data-id="${p.id}">Remove</button>`
+      );
+  }
+
+  const listEl = document.getElementById('safe-point-list');
+  if (points.length === 0) {
+    listEl.innerHTML = '<p class="empty-state">No shelters or hospitals placed yet.</p>';
+  } else {
+    listEl.innerHTML = points
+      .map(
+        (p) => `<div class="cluster-card card-safe-point">
+          <div class="zone">${SAFE_POINT_ICONS[p.type]} ${escapeHtml(p.name)}</div>
+          <div class="detail">${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}${p.capacity ? ` &middot; cap ${p.capacity}` : ''}</div>
+          <div class="card-footer">
+            <span class="status-pill">${SAFE_POINT_LABEL[p.type]}</span>
+            <button type="button" class="safe-point-delete-btn" data-id="${p.id}">Remove</button>
+          </div>
+        </div>`
+      )
+      .join('');
+  }
+}
+
+async function loadSafePoints() {
+  latestSafePoints = await fetchSafePoints();
+  renderSafePoints(latestSafePoints);
+}
+
+function setPlacementMode(mode) {
+  placementMode = mode;
+  document.getElementById('add-shelter-btn').classList.toggle('armed', mode === 'shelter');
+  document.getElementById('add-hospital-btn').classList.toggle('armed', mode === 'hospital');
+  document.getElementById('map').classList.toggle('placement-armed', Boolean(mode));
+  const hint = document.getElementById('placement-hint');
+  if (mode) {
+    hint.textContent = `Click the map to place a ${SAFE_POINT_LABEL[mode].toLowerCase()} — Esc to cancel.`;
+    hint.classList.remove('hidden');
+  } else {
+    hint.classList.add('hidden');
+  }
+}
+
+document.getElementById('add-shelter-btn').addEventListener('click', () => {
+  setPlacementMode(placementMode === 'shelter' ? null : 'shelter');
+});
+document.getElementById('add-hospital-btn').addEventListener('click', () => {
+  setPlacementMode(placementMode === 'hospital' ? null : 'hospital');
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && placementMode) setPlacementMode(null);
+});
+
+// Placing a shelter/hospital: arm a button, then click the map. A small inline
+// popup form captures the name (and shelter capacity) at the clicked point —
+// that click *is* the location input, no separate lat/lng typing needed.
+map.on('click', (event) => {
+  if (!placementMode) return;
+  const type = placementMode;
+  const { lat, lng } = event.latlng;
+
+  const html = `
+    <form id="safe-point-form" class="safe-point-form">
+      <label>${SAFE_POINT_ICONS[type]} ${SAFE_POINT_LABEL[type]} name
+        <input type="text" id="safe-point-name" required maxlength="60"
+          placeholder="${type === 'shelter' ? 'e.g. Zone B Relief Camp' : 'e.g. Govt General Hospital'}" />
+      </label>
+      ${type === 'shelter' ? '<label>Capacity (optional)<input type="number" id="safe-point-capacity" min="0" /></label>' : ''}
+      <div class="safe-point-form-coords">${lat.toFixed(5)}, ${lng.toFixed(5)}</div>
+      <div class="safe-point-form-actions">
+        <button type="button" id="safe-point-cancel">Cancel</button>
+        <button type="submit">Save</button>
+      </div>
+    </form>`;
+
+  L.popup({ closeOnClick: false, autoClose: true, className: 'safe-point-popup' })
+    .setLatLng(event.latlng)
+    .setContent(html)
+    .openOn(map);
+
+  const form = document.getElementById('safe-point-form');
+  document.getElementById('safe-point-name')?.focus();
+  document.getElementById('safe-point-cancel').addEventListener('click', () => map.closePopup());
+  form.addEventListener('submit', async (submitEvent) => {
+    submitEvent.preventDefault();
+    const name = document.getElementById('safe-point-name').value.trim();
+    if (!name) return;
+    const capacityEl = document.getElementById('safe-point-capacity');
+    const capacity = capacityEl && capacityEl.value ? Number(capacityEl.value) : null;
+    try {
+      await addSafePoint({ type, name, lat, lng, capacity });
+      map.closePopup();
+      setPlacementMode(null);
+    } catch (err) {
+      console.error(err);
+      alert('Could not save — check the browser console.');
+    }
+  });
+});
+
+async function handleSafePointDelete(btn) {
+  btn.disabled = true;
+  try {
+    await deleteSafePoint(btn.dataset.id);
+  } catch (err) {
+    console.error(err);
+    alert('Could not remove — check the browser console.');
+    btn.disabled = false;
+  }
+}
+
+// Leaflet's popup container calls stopPropagation on its own clicks (so map
+// clicks-through-a-popup don't also arm/place things), which means a delegated
+// listener on #map would never see this button's click — bind it directly to
+// the button itself once its popup is actually open.
+map.on('popupopen', (event) => {
+  const btn = event.popup.getElement()?.querySelector('.safe-point-delete');
+  if (btn) btn.addEventListener('click', () => handleSafePointDelete(btn));
+});
+
+document.getElementById('safe-point-list').addEventListener('click', (event) => {
+  const btn = event.target.closest('.safe-point-delete-btn');
+  if (btn) handleSafePointDelete(btn);
+});
+
 async function loadAndRender() {
   const { data, error } = await supabase.from('devices').select('*');
   if (error) {
@@ -223,6 +380,7 @@ async function loadAndRender() {
 }
 
 loadAndRender();
+loadSafePoints();
 bindStatusActions('cluster-list');
 bindStatusActions('sos-list');
 bindStatusActions('bystander-list');
@@ -231,6 +389,8 @@ supabase
   .channel('devices-changes')
   .on('postgres_changes', { event: '*', schema: 'public', table: 'devices' }, () => loadAndRender())
   .subscribe();
+
+subscribeSafePoints(() => loadSafePoints());
 
 // Wall-clock re-evaluation: a device can cross the stall threshold purely from
 // time passing, with no DB write at all, so re-render on a timer too.

@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SafeSphere — Authority Dashboard</title>
+  </head>
+  <body>
+    <div id="auth-screen" class="auth-screen">
+      <div class="auth-card">
+        <header class="brand">
+          <h1>SafeSphere</h1>
+          <p class="tagline">Authority dashboard — officer sign-in required</p>
+        </header>
+
+        <div class="auth-tabs">
+          <button type="button" id="tab-login" class="auth-tab active">Log in</button>
+          <button type="button" id="tab-signup" class="auth-tab">Sign up</button>
+        </div>
+
+        <form id="login-form" class="auth-form">
+          <label>Email <input type="email" id="login-email" required autocomplete="username" /></label>
+          <label>Password <input type="password" id="login-password" required autocomplete="current-password" /></label>
+          <button type="submit" class="auth-submit">Log in</button>
+          <p id="login-error" class="auth-error hidden"></p>
+        </form>
+
+        <form id="signup-form" class="auth-form hidden">
+          <label>Full name <input type="text" id="signup-name" required /></label>
+          <label>Station / unit (optional) <input type="text" id="signup-station" /></label>
+          <label>Email <input type="email" id="signup-email" required autocomplete="username" /></label>
+          <label>Password <input type="password" id="signup-password" required minlength="6" autocomplete="new-password" /></label>
+          <button type="submit" class="auth-submit">Create officer account</button>
+          <p id="signup-error" class="auth-error hidden"></p>
+        </form>
+      </div>
+    </div>
+
+    <div id="app" class="hidden">
+      <aside id="sidebar">
+        <header class="brand">
+          <h1>SafeSphere</h1>
+          <p class="tagline">Authority dashboard</p>
+          <div class="officer-row">
+            <span id="officer-name" class="officer-name"></span>
+            <button id="logout-btn" type="button" class="logout-btn">Log out</button>
+          </div>
+        </header>
+
+        <section class="summary">
+          <div class="stat">
+            <span class="stat-value" id="stat-new">0</span>
+            <span class="stat-label">new</span>
+          </div>
+          <div class="stat">
+            <span class="stat-value" id="stat-active">0</span>
+            <span class="stat-label">in progress</span>
+          </div>
+          <div class="stat stat-alert">
+            <span class="stat-value" id="stat-escalated">0</span>
+            <span class="stat-label">escalated</span>
+          </div>
+        </section>
+
+        <section class="legend">
+          <div class="legend-row"><span class="dot dot-sos"></span> SOS — victim app</div>
+          <div class="legend-row"><span class="dot dot-bystander"></span> bystander report</div>
+          <div class="legend-row"><span class="dot dot-cluster"></span> cluster — high confidence</div>
+          <div class="legend-row"><span class="dot dot-cluster-low"></span> cluster — low confidence</div>
+          <div class="legend-row"><span class="badge-esc-sample">!</span> escalated — stale, unacknowledged</div>
+        </section>
+
+        <section class="clusters">
+          <h2>Active incidents</h2>
+          <div id="incident-list" class="cluster-list">
+            <p class="empty-state">No active incidents.</p>
+          </div>
+        </section>
+
+        <section class="clusters">
+          <h2>Risk zones — Layer 1 arming</h2>
+          <p class="section-hint">Stillness clustering only fires inside a zone marked active here — this is what keeps an ordinary office/dorm from ever raising a false distress cluster.</p>
+          <div id="risk-zone-list" class="cluster-list"></div>
+          <form id="new-zone-form" class="inline-form">
+            <input type="text" id="new-zone-name" placeholder="New zone name" required maxlength="60" />
+            <button type="submit">Add</button>
+          </form>
+        </section>
+
+        <section class="clusters">
+          <h2>Shelters &amp; hospitals</h2>
+          <div class="safe-point-buttons">
+            <button id="add-shelter-btn" type="button" class="safe-point-btn safe-point-btn-shelter">⛺ Add shelter</button>
+            <button id="add-hospital-btn" type="button" class="safe-point-btn safe-point-btn-hospital">🏥 Add hospital</button>
+          </div>
+          <p id="placement-hint" class="placement-hint hidden"></p>
+          <div id="safe-point-list" class="cluster-list">
+            <p class="empty-state">No shelters or hospitals placed yet.</p>
+          </div>
+        </section>
+
+        <section class="clusters">
+          <h2 id="resolved-toggle" class="collapsible-header">Recently resolved <span id="resolved-count" class="count-badge">0</span> <span class="chev">&#9660;</span></h2>
+          <div id="resolved-list" class="cluster-list hidden">
+            <p class="empty-state">Nothing resolved in the last 2 hours.</p>
+          </div>
+        </section>
+      </aside>
+
+      <main id="map"></main>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

@@ -1,0 +1,628 @@
+-- ============================================================
+-- SafeSphere — production schema
+-- ============================================================
+-- Product name is SafeSphere; "Flatline Mesh" is the internal codename for
+-- the three-layer detection concept and is why tables below keep the `fl_`
+-- prefix — purely internal/technical, not user-facing, not worth renaming
+-- mid-build.
+-- Evolves poc-dashboard/sql/{schema.sql,safe_points.sql} (open demo-RLS,
+-- everything crammed into one `devices` table) into a normalized schema
+-- with real RLS. Applied manually against the shared self-hosted Supabase
+-- instance (`ssh myserver`, then `docker exec supabase-db psql ...`) —
+-- see db/README.md.
+--
+-- Table names are `fl_`-prefixed (fl_profiles, fl_devices, fl_incidents,
+-- fl_safe_points, fl_risk_zones, fl_sms_fallback_log). This Postgres
+-- instance is shared: the POC already has its own unprefixed `devices`
+-- and `safe_points` tables (open-demo RLS) living in the same `public`
+-- schema, plus unrelated tables from other projects on the same box. A
+-- genuinely separate Postgres schema was considered instead, but
+-- exposing a non-public schema to PostgREST requires restarting the
+-- `rest` container that also serves those other live projects — the
+-- `fl_` prefix gets the same isolation with zero shared-infra risk. The
+-- POC's own `devices`/`safe_points` tables are left completely untouched
+-- so the demo keeps working.
+--
+-- Auth model: officers log in via Supabase Auth (email/password) and get
+-- an `fl_profiles` row. Victim/bystander phones never see a password —
+-- on first launch they call `supabase.auth.signInAnonymously()` once and
+-- keep that session forever, giving each phone a stable `auth.uid()` to
+-- scope RLS by.
+--
+-- This file also encodes fixes for six correctness/logic gaps identified
+-- before build (see inline "LOOPHOLE FIX" comments):
+--   1. Layer-1 false positives (stationary office/desk/dorm phones)
+--   2. Cancel-vs-relay race (5s cancel window racing a 1.6s send)
+--   3. Offline/mesh duplicate SOS delivery
+--   4. Status drift when a cancel packet is lost in the mesh
+--   5. No auto-escalation for unacknowledged alerts
+--   6. No undo path after an accidental resolve
+
+create extension if not exists pgcrypto;
+create extension if not exists "uuid-ossp"; -- uuid_generate_v5/uuid_ns_url, used for deterministic cluster ids
+
+-- ── Officers / responders ──────────────────────────────────
+create table fl_profiles (
+  id uuid primary key references auth.users (id) on delete cascade,
+  full_name text not null,
+  badge_id text,
+  station text,
+  role text not null default 'officer' check (role in ('officer', 'admin')),
+  push_token text,
+  platform text check (platform in ('ios', 'android')),
+  created_at timestamptz not null default now()
+);
+
+-- ── Layer 1: passive device telemetry (ambient stillness signal) ──
+-- One row per physical phone, upserted by its own anonymous auth session.
+-- No status/resolution fields here — that belongs to `fl_incidents`, not
+-- raw telemetry.
+create table fl_devices (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null references auth.users (id) on delete cascade,
+  label text,
+  zone text not null,
+  lat double precision not null,
+  lng double precision not null,
+  accuracy_m real not null default 15,
+  battery_pct smallint,
+  push_token text,
+  platform text check (platform in ('ios', 'android')),
+  last_touch_at timestamptz not null default now(),
+  last_motion_at timestamptz not null default now(),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index fl_devices_owner_id_idx on fl_devices (owner_id);
+create index fl_devices_last_touch_at_idx on fl_devices (last_touch_at);
+create index fl_devices_zone_idx on fl_devices (zone);
+
+create or replace function fl_set_updated_at()
+returns trigger as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$ language plpgsql;
+
+create trigger fl_devices_set_updated_at
+  before update on fl_devices
+  for each row execute function fl_set_updated_at();
+
+-- ── LOOPHOLE FIX #1: fl_risk_zones ──────────────────────────
+-- Stillness clustering (below) only arms for a zone while it's listed
+-- here as active. Three phones going still on an office desk, in a
+-- library, or in a dorm room is NOT a distress cluster unless an
+-- authority has separately declared that zone a live flood-risk area —
+-- this is what keeps the "overnight desk" case from ever firing, rather
+-- than trying to distinguish it after the fact from device signals alone.
+create table fl_risk_zones (
+  zone text primary key,
+  active boolean not null default true,
+  severity text not null default 'watch' check (severity in ('watch', 'warning', 'severe')),
+  -- severity scales how aggressively layer 1 fires in this zone: 'severe'
+  -- keeps the baseline 3-device/20-minute threshold, 'warning' and 'watch'
+  -- require more corroborating devices before a cluster is raised, so a
+  -- freshly-declared low-confidence zone doesn't instantly light up on
+  -- ordinary nighttime stillness.
+  declared_by uuid references fl_profiles (id),
+  declared_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create trigger fl_risk_zones_set_updated_at
+  before update on fl_risk_zones
+  for each row execute function fl_set_updated_at();
+
+-- ── Responder workflow: SOS, bystander reports, flagged clusters ──
+-- Unified so the dashboard's three lists (SOS / bystander / clusters)
+-- share one status pipeline instead of three ad-hoc copies of it.
+create table fl_incidents (
+  id uuid primary key default gen_random_uuid(),
+  -- ^ LOOPHOLE FIX #2/#3: for 'sos' rows this id is generated
+  -- CLIENT-SIDE at hold-to-confirm time (not left to the server
+  -- default) and reused for every relay/retry of the same SOS and for
+  -- its eventual cancel. That single stable id is what lets
+  -- report_incident()/cancel_incident() below be safely idempotent.
+  source text not null check (source in ('sos', 'bystander', 'cluster')),
+  status text not null default 'new'
+    check (status in ('new', 'acknowledged', 'dispatched', 'resolved', 'cancelled')),
+  confidence text not null default 'high' check (confidence in ('low', 'high')),
+  -- ^ LOOPHOLE FIX #1: low-confidence cluster incidents (raised in a
+  -- 'watch'/'warning' zone with more corroborating devices than the
+  -- floor, or otherwise borderline) are visually deprioritized in the
+  -- UI rather than hitting the dashboard with SOS-level urgency.
+  transport text not null default 'direct' check (transport in ('direct', 'sms', 'mesh')),
+  hop_count int,
+  -- ^ LOOPHOLE FIX #4: lets responders see "this arrived after N mesh
+  -- hops" and calibrate trust — a mesh-relayed report may be stale or
+  -- have a lost cancel in flight behind it; this is a transparency
+  -- mitigation, not a guarantee (true delivery guarantees aren't
+  -- possible over a best-effort store-and-forward mesh).
+  lat double precision,
+  lng double precision,
+  -- nullable: a cancel that arrives before its SOS (out-of-order mesh
+  -- delivery) inserts a placeholder row with no location yet; the
+  -- eventual SOS insert backfills it. See cancel_incident() below.
+  accuracy_m real,
+  zone text,
+  device_id uuid references fl_devices (id) on delete set null,   -- set for 'sos'; null for anonymous bystander reports
+  member_device_ids uuid[],                                       -- set for 'cluster': the stalled devices that triggered it
+  tags text[],                                                    -- bystander report chips
+  note text,
+  reported_at timestamptz not null default now(),
+  acknowledged_at timestamptz,
+  dispatched_at timestamptz,
+  resolved_at timestamptz,
+  resolved_by uuid references fl_profiles (id),
+  reopened_at timestamptz,
+  -- ^ LOOPHOLE FIX #6
+  reopened_by uuid references fl_profiles (id),
+  cancel_requested_at timestamptz,
+  -- ^ LOOPHOLE FIX #2: always stamped when a cancel is received, even if
+  -- the incident had already moved past 'acknowledged' and the status
+  -- itself couldn't be flipped to 'cancelled' — so a responder still
+  -- sees "victim attempted to cancel" instead of the request silently
+  -- vanishing.
+  cancelled_at timestamptz,
+  escalation_level int not null default 0,
+  last_escalated_at timestamptz,
+  -- ^ LOOPHOLE FIX #5
+  created_at timestamptz not null default now()
+);
+
+create index fl_incidents_status_idx on fl_incidents (status);
+create index fl_incidents_source_idx on fl_incidents (source);
+create index fl_incidents_reported_at_idx on fl_incidents (reported_at);
+
+-- ── Shelters / hospitals ────────────────────────────────────
+create table fl_safe_points (
+  id uuid primary key default gen_random_uuid(),
+  type text not null check (type in ('shelter', 'hospital')),
+  name text not null,
+  lat double precision not null,
+  lng double precision not null,
+  capacity int,
+  contact_phone text,
+  created_by uuid references fl_profiles (id),
+  created_at timestamptz not null default now()
+);
+
+-- ── SMS fallback audit trail (Exotel) ───────────────────────
+-- Backs the "honest sending/relaying/delivered states, never a fake
+-- instant checkmark" principle for the WiFi -> SMS cascade leg.
+-- Schema only for now — the Exotel integration itself is on hold for
+-- MVP (see project/docs/third-party-apis.md); this table exists so the
+-- fl_incidents.transport = 'sms' path has somewhere to log to once it's
+-- wired in, without a later migration.
+create table fl_sms_fallback_log (
+  id uuid primary key default gen_random_uuid(),
+  incident_id uuid references fl_incidents (id) on delete cascade,
+  phone_number text not null,
+  provider_message_id text,
+  status text not null default 'queued' check (status in ('queued', 'sent', 'failed')),
+  sent_at timestamptz not null default now()
+);
+
+-- ============================================================
+-- RPCs — idempotent report/cancel + officer status transitions
+-- ============================================================
+-- All SECURITY DEFINER so they can enforce precedence/authorization
+-- rules server-side regardless of which client (victim app, bystander
+-- flow, mesh relay replay, dashboard) calls them, and regardless of
+-- arrival order.
+
+-- LOOPHOLE FIX #2 + #3: idempotent insert. Every relay/retry of the same
+-- SOS (direct send, SMS fallback, N different mesh hops all eventually
+-- reaching connectivity) calls this with the SAME client-generated p_id.
+-- First call wins; every later call is a no-op except backfilling any
+-- field that a previous out-of-order cancel-placeholder left null.
+-- Never overwrites status, so a cancel that arrived first stays won.
+create or replace function fl_report_incident(
+  p_id uuid,
+  p_source text,
+  p_lat double precision,
+  p_lng double precision,
+  p_accuracy_m real default null,
+  p_zone text default null,
+  p_device_id uuid default null,
+  p_member_device_ids uuid[] default null,
+  p_tags text[] default null,
+  p_note text default null,
+  p_confidence text default 'high',
+  p_transport text default 'direct',
+  p_hop_count int default null
+) returns fl_incidents
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_row fl_incidents;
+begin
+  insert into fl_incidents (
+    id, source, lat, lng, accuracy_m, zone, device_id,
+    member_device_ids, tags, note, confidence, transport, hop_count
+  )
+  values (
+    p_id, p_source, p_lat, p_lng, p_accuracy_m, p_zone, p_device_id,
+    p_member_device_ids, p_tags, p_note, p_confidence, p_transport, p_hop_count
+  )
+  on conflict (id) do update set
+    lat = coalesce(fl_incidents.lat, excluded.lat),
+    lng = coalesce(fl_incidents.lng, excluded.lng),
+    accuracy_m = coalesce(fl_incidents.accuracy_m, excluded.accuracy_m),
+    zone = coalesce(fl_incidents.zone, excluded.zone),
+    device_id = coalesce(fl_incidents.device_id, excluded.device_id),
+    member_device_ids = coalesce(fl_incidents.member_device_ids, excluded.member_device_ids),
+    tags = coalesce(fl_incidents.tags, excluded.tags),
+    note = coalesce(fl_incidents.note, excluded.note),
+    transport = coalesce(fl_incidents.transport, excluded.transport),
+    hop_count = coalesce(fl_incidents.hop_count, excluded.hop_count)
+  returning * into v_row;
+
+  return v_row;
+end;
+$$;
+
+-- LOOPHOLE FIX #2 + #4: cancel is order-independent and precedence-aware.
+-- If it arrives before the SOS itself (out-of-order mesh/relay delivery),
+-- it inserts a cancelled placeholder that fl_report_incident() above will
+-- later backfill with location but never un-cancel. If the incident is
+-- already 'dispatched' or 'resolved', the status is deliberately left
+-- alone (a responder is already committed) but cancel_requested_at is
+-- still stamped so the attempt is visible, not silently dropped.
+create or replace function fl_cancel_incident(p_id uuid)
+returns fl_incidents
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_row fl_incidents;
+begin
+  insert into fl_incidents (id, source, status, cancel_requested_at, cancelled_at)
+  values (p_id, 'sos', 'cancelled', now(), now())
+  on conflict (id) do update set
+    cancel_requested_at = now(),
+    status = case when fl_incidents.status in ('new', 'acknowledged')
+                  then 'cancelled' else fl_incidents.status end,
+    cancelled_at = case when fl_incidents.status in ('new', 'acknowledged')
+                  then now() else fl_incidents.cancelled_at end
+  returning * into v_row;
+
+  return v_row;
+end;
+$$;
+
+create or replace function fl_require_officer()
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not exists (select 1 from fl_profiles p where p.id = auth.uid()) then
+    raise exception 'officer session required';
+  end if;
+end;
+$$;
+
+create or replace function fl_acknowledge_incident(p_id uuid)
+returns fl_incidents
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_row fl_incidents;
+begin
+  perform fl_require_officer();
+  update fl_incidents
+    set status = 'acknowledged', acknowledged_at = coalesce(acknowledged_at, now())
+    where id = p_id and status = 'new'
+    returning * into v_row;
+  if v_row.id is null then
+    select * into v_row from fl_incidents where id = p_id;
+  end if;
+  return v_row;
+end;
+$$;
+
+create or replace function fl_dispatch_incident(p_id uuid)
+returns fl_incidents
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_row fl_incidents;
+begin
+  perform fl_require_officer();
+  update fl_incidents
+    set status = 'dispatched',
+        acknowledged_at = coalesce(acknowledged_at, now()),
+        dispatched_at = coalesce(dispatched_at, now())
+    where id = p_id and status in ('new', 'acknowledged')
+    returning * into v_row;
+  if v_row.id is null then
+    select * into v_row from fl_incidents where id = p_id;
+  end if;
+  return v_row;
+end;
+$$;
+
+create or replace function fl_resolve_incident(p_id uuid)
+returns fl_incidents
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_row fl_incidents;
+begin
+  perform fl_require_officer();
+  update fl_incidents
+    set status = 'resolved', resolved_at = now(), resolved_by = auth.uid()
+    where id = p_id and status in ('new', 'acknowledged', 'dispatched')
+    returning * into v_row;
+  if v_row.id is null then
+    select * into v_row from fl_incidents where id = p_id;
+  end if;
+  return v_row;
+end;
+$$;
+
+-- LOOPHOLE FIX #6: reopen undoes an accidental resolve, restoring
+-- whichever pre-resolve status the incident had actually reached
+-- (not always back to 'new') and logs who/when for the audit trail.
+create or replace function fl_reopen_incident(p_id uuid)
+returns fl_incidents
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_row fl_incidents;
+  v_restore text;
+begin
+  perform fl_require_officer();
+  select case
+    when dispatched_at is not null then 'dispatched'
+    when acknowledged_at is not null then 'acknowledged'
+    else 'new'
+  end into v_restore
+  from fl_incidents where id = p_id and status = 'resolved';
+
+  if v_restore is null then
+    select * into v_row from fl_incidents where id = p_id;
+    return v_row;
+  end if;
+
+  update fl_incidents
+    set status = v_restore,
+        resolved_at = null,
+        resolved_by = null,
+        reopened_at = now(),
+        reopened_by = auth.uid()
+    where id = p_id
+    returning * into v_row;
+  return v_row;
+end;
+$$;
+
+create or replace function fl_haversine_m(
+  lat1 double precision, lng1 double precision, lat2 double precision, lng2 double precision
+) returns double precision
+language sql immutable
+as $$
+  select 6371000 * 2 * asin(sqrt(
+    sin(radians(lat2 - lat1) / 2) ^ 2 +
+    cos(radians(lat1)) * cos(radians(lat2)) * sin(radians(lng2 - lng1) / 2) ^ 2
+  ));
+$$;
+
+create or replace function fl_stalled_devices(p_zone text)
+returns table (id uuid, lat double precision, lng double precision)
+language sql stable
+as $$
+  select d.id, d.lat, d.lng
+  from fl_devices d
+  where d.zone = p_zone
+    and d.last_touch_at < now() - interval '20 minutes'
+    and d.last_motion_at < now() - interval '20 minutes';
+$$;
+
+-- LOOPHOLE FIX #1: server-side (not per-client) stillness cluster
+-- detection. Safe to call redundantly — no pg_cron on this shared
+-- instance, so every dashboard/app polls this on an interval instead;
+-- the deterministic id + on-conflict-do-nothing below means N callers
+-- racing on the same real-world cluster still produce exactly one row.
+-- Zone gating against fl_risk_zones is what kills the office/library/
+-- dorm false-positive case: a cluster forming in a zone that was never
+-- declared at-risk is never inserted at all.
+create or replace function fl_detect_stillness_clusters()
+returns setof fl_incidents
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_zone record;
+  v_bucket timestamptz := to_timestamp(floor(extract(epoch from now()) / 300) * 300);
+  -- 5-minute time bucket so a cluster's deterministic id is stable
+  -- across repeated polls of the same ongoing cluster, but a fresh one
+  -- starts if the same devices later re-form after resolving.
+  v_min_devices int;
+begin
+  for v_zone in select * from fl_risk_zones where active loop
+    v_min_devices := case v_zone.severity
+      when 'severe' then 3
+      when 'warning' then 4
+      else 5 -- 'watch'
+    end;
+
+    insert into fl_incidents (id, source, lat, lng, zone, member_device_ids, confidence)
+    select
+      extensions.uuid_generate_v5(extensions.uuid_ns_url(), v_zone.zone || '|' || v_bucket::text || '|' || g.seed_id::text),
+      'cluster', g.centroid_lat, g.centroid_lng, v_zone.zone, g.member_ids,
+      case when g.member_count > v_min_devices then 'high'
+           when v_zone.severity = 'severe' then 'high'
+           else 'low' end
+    from (
+      -- greedy proximity grouping: for each stalled device ("seed"),
+      -- gather every stalled device (including itself) within 150m.
+      select
+        s1.id as seed_id,
+        array_agg(distinct s2.id) as member_ids,
+        count(distinct s2.id) as member_count,
+        avg(s2.lat) as centroid_lat,
+        avg(s2.lng) as centroid_lng
+      from fl_stalled_devices(v_zone.zone) s1
+      join fl_stalled_devices(v_zone.zone) s2
+        on fl_haversine_m(s1.lat, s1.lng, s2.lat, s2.lng) <= 150
+      group by s1.id
+      having count(distinct s2.id) >= v_min_devices
+    ) g
+    where g.seed_id = (select m from unnest(g.member_ids) as m order by m limit 1)
+    -- ^ one canonical row per connected neighborhood — without this,
+    -- every member device would independently seed its own overlapping
+    -- "cluster" for what is really a single real-world group.
+    on conflict (id) do nothing;
+  end loop;
+
+  return query select * from fl_incidents where source = 'cluster' and reported_at > now() - interval '10 minutes';
+end;
+$$;
+
+-- LOOPHOLE FIX #5: auto-escalation for stale unacknowledged incidents.
+-- Same "safe to call redundantly" pattern as fl_detect_stillness_clusters
+-- — polled client-side on an interval in the absence of pg_cron on this
+-- shared instance. Thresholds are deliberately tighter for higher-trust
+-- sources (SOS) than for passive/low-confidence ones.
+create or replace function fl_escalate_stale_incidents()
+returns setof fl_incidents
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  return query
+  update fl_incidents set
+    escalation_level = escalation_level + 1,
+    last_escalated_at = now()
+  where status = 'new'
+    and escalation_level < 3
+    and reported_at < now() - (
+      case
+        when source = 'sos' then interval '3 minutes'
+        when source = 'cluster' and confidence = 'high' then interval '3 minutes'
+        when source = 'bystander' then interval '5 minutes'
+        else interval '10 minutes' -- low-confidence cluster
+      end
+    ) * (escalation_level + 1)
+    and (last_escalated_at is null or last_escalated_at < now() - interval '2 minutes')
+  returning *;
+end;
+$$;
+
+-- ============================================================
+-- Row Level Security
+-- ============================================================
+
+alter table fl_profiles enable row level security;
+alter table fl_devices enable row level security;
+alter table fl_risk_zones enable row level security;
+alter table fl_incidents enable row level security;
+alter table fl_safe_points enable row level security;
+alter table fl_sms_fallback_log enable row level security;
+
+-- fl_profiles: an officer can read their own row and every other
+-- officer's (dashboard needs to show who resolved what); only an admin
+-- edits roles.
+--
+-- BUGFIX (caught during dashboard verification, 2026-08-31): this policy
+-- must NOT query fl_profiles itself in its USING clause — Postgres
+-- evaluates that subquery under the SAME policy, i.e. infinite
+-- recursion ("infinite recursion detected in policy for relation
+-- fl_profiles"), which then also breaks every OTHER table's "officers
+-- only" policy (fl_devices, fl_risk_zones, fl_incidents, fl_safe_points,
+-- fl_sms_fallback_log) since each of those subqueries fl_profiles too.
+-- The RPCs (fl_require_officer() etc.) were never affected — they're
+-- SECURITY DEFINER and bypass RLS as the table owner — only direct
+-- PostgREST-level policy checks were broken. Fixed by checking the JWT's
+-- `is_anonymous` claim instead of re-querying this table: any real
+-- (non-anonymous) Supabase Auth session counts as an officer for read
+-- purposes, which holds for this app since anonymous sign-in is used
+-- exclusively by victim/bystander sessions, never officers.
+create policy "fl_profiles: officers read all" on fl_profiles
+  for select using (coalesce((auth.jwt() ->> 'is_anonymous')::boolean, false) = false);
+create policy "fl_profiles: self insert" on fl_profiles
+  for insert with check (id = auth.uid());
+create policy "fl_profiles: self update" on fl_profiles
+  for update using (id = auth.uid());
+
+-- fl_devices: a phone (anon auth session) manages only its own row;
+-- officers can read every row.
+create policy "fl_devices: owner manage" on fl_devices
+  for all using (owner_id = auth.uid()) with check (owner_id = auth.uid());
+create policy "fl_devices: officers read all" on fl_devices
+  for select using (exists (select 1 from fl_profiles p where p.id = auth.uid()));
+
+-- fl_risk_zones: public read (victim/bystander apps and dashboard all
+-- need to know which zones are active); only officers write.
+create policy "fl_risk_zones: public read" on fl_risk_zones
+  for select using (true);
+create policy "fl_risk_zones: officers write" on fl_risk_zones
+  for insert with check (exists (select 1 from fl_profiles p where p.id = auth.uid()));
+create policy "fl_risk_zones: officers update" on fl_risk_zones
+  for update using (exists (select 1 from fl_profiles p where p.id = auth.uid()));
+create policy "fl_risk_zones: officers delete" on fl_risk_zones
+  for delete using (exists (select 1 from fl_profiles p where p.id = auth.uid()));
+
+-- fl_incidents: direct table writes are intentionally NOT opened up to
+-- anon/officer sessions beyond select — all writes go through the
+-- SECURITY DEFINER RPCs above so the idempotency/precedence rules can't
+-- be bypassed by a client writing the table directly.
+create policy "fl_incidents: officers read all" on fl_incidents
+  for select using (exists (select 1 from fl_profiles p where p.id = auth.uid()));
+create policy "fl_incidents: reporter reads own device incidents" on fl_incidents
+  for select using (
+    device_id in (select id from fl_devices where owner_id = auth.uid())
+  );
+
+-- fl_safe_points: public read (victims need to see shelters/hospitals on
+-- their minimap without logging in as an officer); only officers write.
+create policy "fl_safe_points: public read" on fl_safe_points
+  for select using (true);
+create policy "fl_safe_points: officers write" on fl_safe_points
+  for insert with check (exists (select 1 from fl_profiles p where p.id = auth.uid()));
+create policy "fl_safe_points: officers update" on fl_safe_points
+  for update using (exists (select 1 from fl_profiles p where p.id = auth.uid()));
+create policy "fl_safe_points: officers delete" on fl_safe_points
+  for delete using (exists (select 1 from fl_profiles p where p.id = auth.uid()));
+
+-- fl_sms_fallback_log: officers only (internal audit trail).
+create policy "fl_sms_fallback_log: officers read" on fl_sms_fallback_log
+  for select using (exists (select 1 from fl_profiles p where p.id = auth.uid()));
+
+-- RPC execute grants: report/cancel open to any signed-in session
+-- (including anonymous victim/bystander sessions); status-transition
+-- RPCs are open to call but self-enforce fl_require_officer() internally.
+grant execute on function fl_report_incident to authenticated;
+grant execute on function fl_cancel_incident to authenticated;
+grant execute on function fl_acknowledge_incident to authenticated;
+grant execute on function fl_dispatch_incident to authenticated;
+grant execute on function fl_resolve_incident to authenticated;
+grant execute on function fl_reopen_incident to authenticated;
+grant execute on function fl_detect_stillness_clusters to authenticated;
+grant execute on function fl_escalate_stale_incidents to authenticated;
+
+-- ============================================================
+-- Realtime
+-- ============================================================
+alter publication supabase_realtime add table fl_devices;
+alter publication supabase_realtime add table fl_incidents;
+alter publication supabase_realtime add table fl_safe_points;
+alter publication supabase_realtime add table fl_risk_zones;

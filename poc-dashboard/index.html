@@ -36,6 +36,8 @@
           <div class="legend-row"><span class="dot dot-bystander"></span> bystander report — reported on someone's behalf</div>
           <div class="legend-row"><span class="dot dot-resolved"></span> resolved — closed by a responder</div>
           <div class="legend-row"><span class="ring"></span> faint ring — reported GPS accuracy, not an exact position</div>
+          <div class="legend-row"><span class="dot-emoji">⛺</span> shelter — placed by an authority</div>
+          <div class="legend-row"><span class="dot-emoji">🏥</span> hospital — placed by an authority</div>
         </section>
 
         <section class="clusters">
@@ -56,6 +58,18 @@
           <h2>Flagged clusters</h2>
           <div id="cluster-list" class="cluster-list">
             <p class="empty-state">No clusters detected yet.</p>
+          </div>
+        </section>
+
+        <section class="clusters">
+          <h2>Shelters &amp; hospitals</h2>
+          <div class="safe-point-buttons">
+            <button id="add-shelter-btn" type="button" class="safe-point-btn safe-point-btn-shelter">⛺ Add shelter</button>
+            <button id="add-hospital-btn" type="button" class="safe-point-btn safe-point-btn-hospital">🏥 Add hospital</button>
+          </div>
+          <p id="placement-hint" class="placement-hint hidden"></p>
+          <div id="safe-point-list" class="cluster-list">
+            <p class="empty-state">No shelters or hospitals placed yet.</p>
           </div>
         </section>
 
@@ -126,6 +140,15 @@
         <div id="victim-phone" class="victim-phone">
           <div class="phone-screen">
             <div class="phone-status-bar">FLATLINE MESH &middot; NO SIGNAL</div>
+
+            <div class="victim-map-wrap">
+              <div id="victim-map" class="victim-map"></div>
+              <div class="victim-map-legend">
+                <span><span class="vm-dot vm-you"></span> you</span>
+                <span>⛺ shelter</span>
+                <span>🏥 hospital</span>
+              </div>
+            </div>
 
             <div class="phone-body">
               <div id="sos-stage-idle" class="sos-stage">

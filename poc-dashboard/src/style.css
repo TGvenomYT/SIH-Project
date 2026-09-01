@@ -11,6 +11,8 @@
   --sos: #d6489a;
   --bystander: #5b8def;
   --resolved: #5a6b64;
+  --shelter: #59c46b;
+  --hospital: #ef5b5b;
 }
 
 * {
@@ -147,6 +149,15 @@ body {
   background: transparent;
 }
 
+.dot-emoji {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 0.9rem;
+  font-size: 0.75rem;
+  flex: none;
+}
+
 .clusters h2 {
   font-size: 0.72rem;
   text-transform: uppercase;
@@ -236,6 +247,145 @@ body {
 .advance-btn:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: 2px;
+}
+
+.safe-point-buttons {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 0.7rem;
+}
+
+.safe-point-btn {
+  flex: 1;
+  background: transparent;
+  color: var(--ink-soft);
+  border: 1px solid var(--panel-border);
+  border-radius: 0.4rem;
+  padding: 0.5rem 0.4rem;
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+.safe-point-btn:hover {
+  border-color: var(--ink-soft);
+  color: var(--ink);
+}
+.safe-point-btn-shelter.armed {
+  background: color-mix(in srgb, var(--shelter) 20%, transparent);
+  border-color: var(--shelter);
+  color: var(--ink);
+}
+.safe-point-btn-hospital.armed {
+  background: color-mix(in srgb, var(--hospital) 20%, transparent);
+  border-color: var(--hospital);
+  color: var(--ink);
+}
+
+.placement-hint {
+  margin: -0.2rem 0 0.7rem;
+  font-size: 0.72rem;
+  color: var(--ink-soft);
+}
+.placement-hint.hidden {
+  display: none;
+}
+
+.card-safe-point {
+  background: color-mix(in srgb, var(--ink-soft) 8%, var(--bg));
+  border-color: var(--panel-border);
+}
+
+.safe-point-delete-btn {
+  background: transparent;
+  color: var(--ink-faint);
+  border: 1px solid var(--panel-border);
+  border-radius: 0.3rem;
+  padding: 0.3rem 0.6rem;
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+.safe-point-delete-btn:hover {
+  color: var(--hospital);
+  border-color: var(--hospital);
+}
+
+#map.placement-armed {
+  cursor: crosshair;
+}
+
+.safe-point-pin {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.9rem;
+  border: 2px solid rgba(0, 0, 0, 0.35);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+}
+.safe-point-shelter {
+  background: var(--shelter);
+}
+.safe-point-hospital {
+  background: var(--hospital);
+}
+
+.safe-point-popup .leaflet-popup-content-wrapper {
+  border-radius: 0.5rem;
+}
+.safe-point-popup .leaflet-popup-content {
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-size: 0.82rem;
+  margin: 0.7rem 0.8rem;
+}
+
+.safe-point-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 12rem;
+}
+.safe-point-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.76rem;
+  color: var(--ink-soft);
+}
+.safe-point-form input {
+  background: var(--bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 0.3rem;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 0.82rem;
+  padding: 0.35rem 0.5rem;
+}
+.safe-point-form-coords {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 0.68rem;
+  color: var(--ink-faint);
+}
+.safe-point-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 0.2rem;
+}
+.safe-point-form-actions button {
+  border-radius: 0.3rem;
+  padding: 0.35rem 0.7rem;
+  font-size: 0.78rem;
+  cursor: pointer;
+  border: 1px solid var(--panel-border);
+  background: transparent;
+  color: var(--ink-soft);
+}
+.safe-point-form-actions button[type="submit"] {
+  background: var(--active);
+  border-color: var(--active);
+  color: #06201d;
+  font-weight: 600;
 }
 
 .actions {
@@ -418,6 +568,88 @@ body {
   align-items: center;
   justify-content: center;
   min-height: 15rem;
+}
+
+.victim-map-wrap {
+  position: relative;
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.victim-map {
+  height: 9rem;
+  background: #0d1513;
+}
+
+.victim-map-legend {
+  position: absolute;
+  left: 0.4rem;
+  bottom: 0.4rem;
+  display: flex;
+  gap: 0.5rem;
+  background: rgba(5, 16, 14, 0.78);
+  border-radius: 0.3rem;
+  padding: 0.2rem 0.4rem;
+  font-size: 0.62rem;
+  color: var(--ink-soft);
+  z-index: 400;
+  pointer-events: none;
+}
+.victim-map-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.vm-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  display: inline-block;
+}
+.vm-you {
+  background: var(--active);
+}
+
+.victim-you-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--active);
+  border: 2px solid #05100e;
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--active) 55%, transparent);
+  animation: victim-you-pulse 1.8s ease-in-out infinite;
+}
+@keyframes victim-you-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--active) 55%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 7px color-mix(in srgb, var(--active) 0%, transparent);
+  }
+}
+
+.victim-poi-pin {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.78rem;
+  border: 2px solid rgba(0, 0, 0, 0.35);
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.4);
+}
+.victim-poi-shelter {
+  background: var(--shelter);
+}
+.victim-poi-hospital {
+  background: var(--hospital);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .victim-you-dot {
+    animation: none;
+  }
 }
 
 .sos-stage {

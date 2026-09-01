@@ -76,7 +76,9 @@ submitBtn.addEventListener('click', async () => {
 
   const lat = coords ? coords.latitude : FALLBACK.lat + smallJitterDeg();
   const lng = coords ? coords.longitude : FALLBACK.lng + smallJitterDeg();
-  const accuracy_m = coords?.accuracy ? Math.min(Math.round(coords.accuracy), 500) : 35;
+  // Only cap against absurd outliers — clamping this low was hiding exactly the
+  // kind of coarse, network-based fix a laptop with no GPS chip returns.
+  const accuracy_m = coords?.accuracy ? Math.min(Math.round(coords.accuracy), 5000) : 35;
   const nowIso = new Date().toISOString();
 
   const tags = [...selectedChips].join(', ');

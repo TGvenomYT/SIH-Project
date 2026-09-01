@@ -1,4 +1,6 @@
+import L from 'leaflet';
 import { supabase } from './supabaseClient.js';
+import { fetchSafePoints, subscribeSafePoints, nearestSafePoints, formatDistance, escapeHtml, SAFE_POINT_ICONS, SAFE_POINT_LABEL } from './safePoints.js';
 
 const HOLD_MS = 2500;
 const CANCEL_WINDOW_MS = 5000;
@@ -87,6 +89,95 @@ function smallJitterDeg() {
   return (Math.random() - 0.5) * 2 * (60 / 111320);
 }
 
+// ── Victim's own "where am I / what's nearby" minimap ──
+// Shows the victim's real position (or the Zone A fallback) plus the nearest
+// shelters/hospitals an authority has placed on the main dashboard — a small
+// self-contained Leaflet map, not tied to the SOS flow above.
+
+let victimMap = null;
+let victimMarker = null;
+let victimAccuracyCircle = null;
+const victimSafePointLayer = L.layerGroup();
+let victimPos = FALLBACK;
+let victimAccuracyM = 30;
+let allSafePoints = [];
+
+function initVictimMap() {
+  victimMap = L.map('victim-map', {
+    zoomControl: false,
+    attributionControl: false,
+    scrollWheelZoom: false,
+    doubleClickZoom: false,
+  }).setView([FALLBACK.lat, FALLBACK.lng], 15);
+
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(victimMap);
+  victimSafePointLayer.addTo(victimMap);
+
+  victimMarker = L.marker([FALLBACK.lat, FALLBACK.lng], {
+    icon: L.divIcon({ className: '', html: '<div class="victim-you-dot"></div>', iconSize: [16, 16], iconAnchor: [8, 8] }),
+  }).addTo(victimMap);
+
+  victimAccuracyCircle = L.circle([FALLBACK.lat, FALLBACK.lng], {
+    radius: victimAccuracyM,
+    color: '#4fb3ae',
+    weight: 1,
+    fillColor: '#4fb3ae',
+    fillOpacity: 0.12,
+  }).addTo(victimMap);
+}
+
+function renderVictimMap() {
+  if (!victimMap) return;
+
+  victimMarker.setLatLng([victimPos.lat, victimPos.lng]);
+  victimAccuracyCircle.setLatLng([victimPos.lat, victimPos.lng]);
+  victimAccuracyCircle.setRadius(victimAccuracyM);
+
+  victimSafePointLayer.clearLayers();
+  const nearby = nearestSafePoints(allSafePoints, victimPos, 6);
+  for (const p of nearby) {
+    const icon = L.divIcon({
+      className: '',
+      html: `<div class="victim-poi-pin victim-poi-${p.type}">${SAFE_POINT_ICONS[p.type]}</div>`,
+      iconSize: [22, 22],
+      iconAnchor: [11, 11],
+    });
+    L.marker([p.lat, p.lng], { icon })
+      .addTo(victimSafePointLayer)
+      .bindPopup(`<b>${escapeHtml(p.name)}</b><br>${SAFE_POINT_LABEL[p.type]} &middot; ${formatDistance(p.distanceM)} away`);
+  }
+
+  const boundsPoints = [[victimPos.lat, victimPos.lng], ...nearby.map((p) => [p.lat, p.lng])];
+  if (boundsPoints.length > 1) {
+    victimMap.fitBounds(L.latLngBounds(boundsPoints).pad(0.4), { maxZoom: 16 });
+  } else {
+    victimMap.setView([victimPos.lat, victimPos.lng], 15);
+  }
+}
+
+async function loadSafePointsForVictim() {
+  allSafePoints = await fetchSafePoints();
+  renderVictimMap();
+}
+
+async function trackVictimPosition() {
+  try {
+    const coords = await getPosition();
+    victimPos = { lat: coords.latitude, lng: coords.longitude };
+    victimAccuracyM = coords.accuracy ? Math.min(Math.round(coords.accuracy), 5000) : 30;
+  } catch {
+    // Denied/unavailable — fall back to Zone A's centroid, same as the SOS button below.
+    victimPos = FALLBACK;
+    victimAccuracyM = 30;
+  }
+  renderVictimMap();
+}
+
+initVictimMap();
+trackVictimPosition();
+loadSafePointsForVictim();
+subscribeSafePoints(() => loadSafePointsForVictim());
+
 function resetToIdle() {
   clearTimeout(holdTimer);
   clearTimeout(cancelTimer);
@@ -109,7 +200,9 @@ async function sendSOS() {
 
   const lat = coords ? coords.latitude : FALLBACK.lat + smallJitterDeg();
   const lng = coords ? coords.longitude : FALLBACK.lng + smallJitterDeg();
-  const accuracy_m = coords?.accuracy ? Math.min(Math.round(coords.accuracy), 500) : 14;
+  // Only cap against absurd outliers — clamping this low was hiding exactly the
+  // kind of coarse, network-based fix a laptop with no GPS chip returns.
+  const accuracy_m = coords?.accuracy ? Math.min(Math.round(coords.accuracy), 5000) : 14;
   const nowIso = new Date().toISOString();
 
   const { error } = await supabase.from('devices').upsert({
@@ -161,4 +254,5 @@ toggleBtn.addEventListener('click', () => {
   const collapsed = phone.classList.toggle('collapsed');
   toggleBtn.setAttribute('aria-expanded', String(!collapsed));
   toggleIcon.innerHTML = collapsed ? '&#9650;' : '&#9660;';
+  if (!collapsed) setTimeout(() => victimMap?.invalidateSize(), 260);
 });

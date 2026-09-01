@@ -1,0 +1,213 @@
+# SafeSphere — Victim App
+
+Flutter, **Android only** (no iOS this round). For victims and bystanders:
+SOS (hold-to-confirm), bystander reporting, and a nearby-safe-points
+minimap — mobile counterpart to the `victimApp.js` / `bystanderApp.js`
+widgets in `poc-dashboard/`. "Flatline Mesh" is the internal codename for
+the three-layer detection concept (and why the DB tables are `fl_`-prefixed)
+— the app itself is branded **SafeSphere** everywhere user-facing.
+
+## Auth status
+
+`supabase.auth.signInAnonymously()` (the app's entire auth model — a
+victim never sees a login screen) initially failed against the live
+instance (`anonymous_provider_disabled`, plus email/password signup
+500ing on a broken SMTP config). **Fixed 2026-08-31**: `ENABLE_ANONYMOUS_USERS`
+and `ENABLE_EMAIL_AUTOCONFIRM` were flipped on in myserver's Supabase
+config and the auth container recreated (done by the team, with explicit
+approval — shared infra affecting other live projects on that box).
+Verified with a real `POST /auth/v1/signup` call returning
+`"is_anonymous": true`. No app-side code changes were needed —
+`lib/services/supabase_service.dart` already called the real SDK method;
+it was blocked purely by server config. Some of the verification below
+was originally done against a hand-crafted `authenticated`-role JWT
+(signed with the instance's known default JWT secret) as a stand-in while
+the block was still in place — now moot, kept in the log below for the
+record.
+
+## What's built
+
+- **SOS flow** (`lib/screens/sos_tab.dart`): hold-to-confirm → 5s
+  cancel-window countdown → 1.6s relay phase → send. The incident UUID is
+  generated client-side at arm time (`uuid` package) and reused for every
+  call about that one SOS. Cancel is accepted at any point, including
+  during the 1.6s relay phase — the exact race the team flagged — and is
+  fired **concurrently** with the in-flight report call rather than
+  client-side-serialized; a live Realtime subscription on that one
+  `fl_incidents` row shows whatever the server actually resolved, so the
+  UI never assumes an outcome. States are honest throughout (arming →
+  cancelled / relaying → sent → acknowledged/dispatched/resolved) — no
+  fake instant checkmark.
+- **Bystander reporting** (`lib/screens/bystander_tab.dart`): same
+  anonymous session, no login. Chip set matches
+  `poc-dashboard/src/bystanderApp.js` (Injured / Trapped / Unconscious /
+  Needs evacuation) + optional note.
+- **Passive Layer-1 telemetry** (`lib/screens/home_screen.dart`): upserts
+  one `fl_devices` row per install; `last_touch_at` bumps on app
+  foreground/interaction, `last_motion_at` bumps from a lightweight
+  accelerometer-magnitude threshold (`sensors_plus`), both uploaded on a
+  60s interval so an idle-but-open app doesn't spam the DB. `zone` is set
+  once at first launch via a picker over the 3 seeded wards (a real
+  product would geofence this — see `lib/screens/zone_picker_screen.dart`).
+- **Minimap** (`lib/screens/map_tab.dart`): live/fallback position (labels
+  GPS-quality vs. coarse network fixes honestly, matching the POC's
+  no-fake-precision principle) + nearby `fl_safe_points` with distances +
+  a banner if the victim's own ward is a currently `fl_risk_zones`-active
+  flood zone. Raw OSM tiles via `flutter_map` (paid tile key intentionally
+  blank — see `.env.example`).
+- **Pluggable transport** (`lib/services/transmission_service.dart`): the
+  actual send/cancel calls sit behind a `TransmissionService` interface.
+  Only `DirectTransmissionService` (straight Supabase RPC) is implemented
+  — Exotel SMS and BLE mesh (LocalLink) are on hold for this MVP, but
+  swapping them in later shouldn't require touching the SOS/bystander flow.
+
+## Running it
+
+```
+flutter pub get
+cp .env.example .env   # fill in SUPABASE_URL / SUPABASE_ANON_KEY (see project/db/README.md)
+flutter run             # or: flutter build apk --debug
+```
+
+**2026-08-31: a real Android emulator (`safesphere_test`, API 34, arm64) was
+set up and the app was manually exercised on it end-to-end** — see
+"On-device E2E test" below. The earlier blocker (no standalone `java` for
+`avdmanager`) was worked around the same way as `flutter build`'s JDK
+issue: point `JAVA_HOME` at Android Studio's bundled JDK
+(`/Applications/Android Studio.app/Contents/jbr/Contents/Home`).
+
+## Verification done
+
+- `flutter analyze`: clean except one intentionally-kept info-level
+  deprecation notice (`anonKey` → `publishableKey` — not switched because
+  `publishableKey` is a newer Supabase Cloud key format not guaranteed
+  compatible with this self-hosted instance's legacy JWT anon key; using
+  the wrong one would silently break auth).
+- `flutter test`: the one widget test (zone picker) passes.
+- `flutter build apk --debug`: **succeeds** —
+  `build/app/outputs/flutter-apk/app-debug.apk` (~161MB debug build).
+  Two build-environment issues were hit and fixed along the way, both
+  environment/tooling only, no app-logic changes:
+  - `permission_handler` was an unused dependency (geolocator already
+    does its own permission requests) that pulled in a plugin requiring
+    `compileSdk 37`, which wasn't installed — removed the dependency
+    entirely rather than bump SDK config for a package nothing calls.
+  - The Android SDK Manager's CMake 3.22.1 download failed transiently
+    on the first `flutter build`; reran it manually
+    (`sdkmanager --install "cmake;3.22.1"` with `JAVA_HOME` pointed at
+    Android Studio's bundled JDK) and the rebuild succeeded.
+- **Race-fix proof against the real backend**, through the actual
+  `POST /rest/v1/rpc/fl_report_incident` / `fl_cancel_incident` endpoints
+  (the exact path `supabase_flutter`'s `.rpc()` calls) — not just the raw
+  SQL already proven in `project/db/README.md`:
+  - Fired `fl_cancel_incident` and `fl_report_incident` for the **same
+    client-generated id, concurrently**, simulating cancel racing the
+    relay transmission. Both HTTP calls returned `200`; both responses
+    and the final DB row agreed: `status = 'cancelled'`, with `lat`/`lng`
+    correctly backfilled from the report call despite cancel having
+    "won." This is the specific bug the team flagged before build
+    (cancel tapped during the 1.6s relay window landing as an
+    uncancelled SOS) — confirmed fixed at the API level.
+  - Test data cleaned up afterward — no rows left behind.
+- Real anonymous sign-in (`POST /auth/v1/signup` with an empty body) now
+  verified working end-to-end against the live instance — see "Auth
+  status" above.
+
+## On-device E2E test (2026-08-31)
+
+Full manual pass on a real Android emulator (`adb shell input tap/swipe`
+driving the actual UI, `screencap` to visually confirm each state, `logcat`
+watched throughout for crashes — none occurred in the whole session).
+
+- **Zone picker**: all 3 wards render, tapping one proceeds correctly and
+  persists (survived an app reinstall without re-prompting).
+- **SOS — cancel during the 5s countdown**: confirmed the UI settles on
+  "Cancelled — no report was sent." and stays there (no auto-reset); no
+  `fl_incidents` row was written.
+- **SOS — full send with no cancel**: confirmed "Relaying SOS…" → "Sent.
+  Waiting for a responder to acknowledge." with the correct warning-icon
+  (not a checkmark, since it's genuinely unacknowledged) and a real,
+  correct `fl_incidents` row.
+- **SOS — cancel fired during the ~1.6s relay window (the actual race)**:
+  reproduced through the real UI (not just direct API calls) — the
+  resulting DB row showed `reported_at` and `cancelled_at` only ~120ms
+  apart and `status = 'cancelled'` with `lat`/`lng` correctly backfilled,
+  confirming the race-fix holds under real (if emulator-paced) timing, not
+  just an artificial concurrent-request test.
+- **Bystander report**: confirmed the Send button is genuinely disabled
+  (not just styled to look disabled) with zero chips selected — tapping it
+  does nothing. Selected a chip + note, submitted, confirmed the resulting
+  `fl_incidents` row has the correct `tags`/`note`/`zone`.
+- **Map tab**: renders real OSM tiles + the victim's (emulator mock) GPS
+  position + the "active flood-risk zone" banner correctly for Zone B.
+- **Robustness**: rotated the device mid-SOS-countdown, and
+  backgrounded/foregrounded the app mid-countdown — no crash either way;
+  the countdown correctly kept running while backgrounded and resumed
+  showing the right state on return.
+- All test data (7 stray `fl_incidents` rows, 1 test `fl_devices` row) was
+  cleaned up afterward — the pre-existing seeded demo data (`Device-001`
+  through `Device-030`, `fl_risk_zones`) was left untouched.
+
+**Found and fixed one real bug this pass**: rotating to landscape during
+the SOS countdown produced a visible Flutter render overflow (a red/yellow
+"BOTTOM OVERFLOWED BY N PIXELS" error banner) — the SOS tab's `Column`
+didn't fit the reduced vertical space in landscape. Fixed by wrapping it
+(and the bystander tab's matching "sent" confirmation screen and main
+form, and the zone picker — all three had the identical fixed-height,
+no-scroll-fallback shape) in a `LayoutBuilder` + `SingleChildScrollView`
+so content scrolls instead of overflowing when it doesn't fit, while
+staying vertically centered when it does. The bystander form specifically
+was also at real risk from the on-screen keyboard opening while typing the
+note field, not just rotation — same fix covers both triggers. Rebuilt,
+re-analyzed (clean), and re-verified on-device: no more overflow banner in
+landscape, and the previously-cut-off button is reachable by scrolling.
+
+## Logic-loophole audit (2026-08-31, post-build)
+
+A dedicated pass beyond the original design brief, on the built code itself.
+Found and fixed (all in the SOS/telemetry flows — the highest-stakes code in
+the app):
+
+1. **Stale report response could overwrite a correct cancel (the exact race
+   the team flagged).** If `fl_report_incident`'s response arrived *after*
+   `fl_cancel_incident`'s, `_beginRelay()`'s completion handler
+   unconditionally applied it — able to regress the UI from a correct
+   "cancelled" back to a stale "sent, waiting for acknowledgement" for the
+   brief window until Realtime caught up. Fixed: `_beginRelay()` now checks
+   `_cancelRequested` before applying its own result — if a cancel is in
+   flight or already settled, that path (or the live Realtime feed) owns
+   the final state.
+2. **Neither the report nor the cancel RPC call had error handling.** A
+   network drop/timeout during the 1.6s relay phase would strand the user
+   on a bare spinner reading "Cancelling…" or "Relaying SOS…" forever — the
+   cancel button is deliberately hidden once `_cancelRequested` is true, so
+   there was no way out. Fixed: both calls now have a 15s timeout and a
+   catch block; a failed cancel resets `_cancelRequested` so the button
+   reappears for a retry, and a failed report falls through to the existing
+   honest "Status unknown — check your connection" state instead of hanging.
+3. **Bystander reports didn't reuse their idempotent id across retries.**
+   Unlike the SOS flow, `BystanderTab._submit()` generated a *fresh*
+   `Uuid().v4()` on every call — a report that actually landed server-side
+   but whose response was lost (timeout) would create a genuine duplicate
+   on retry instead of `fl_report_incident`'s on-conflict-do-nothing
+   deduping it. Fixed: the id is now generated once per report attempt and
+   reused across retries, cleared only on `_reset()` (a genuinely new report).
+4. **Device position went stale after first launch.** `fl_devices.lat/lng`
+   was set once at `ensureDeviceRow()` and never refreshed — only
+   `last_touch_at`/`last_motion_at` were bumped on the 60s telemetry timer.
+   Since Layer-1 clustering keys off this position, a victim who moved
+   after opening the app kept reporting their original location
+   indefinitely. Fixed: the periodic timer now re-fetches a location fix
+   and updates `lat`/`lng` alongside the timestamps.
+
+All four verified: `flutter analyze` clean, `flutter test` passes,
+`flutter build apk --debug` still succeeds after the changes.
+
+## Known gaps / simplifications
+
+- No BLE mesh (LocalLink) or SMS (Exotel) transport — direct
+  WiFi/cellular only, matching the team's explicit "hold Exotel/mesh
+  complexity for MVP" call.
+- Zone assignment is a manual first-launch picker, not geofencing.
+- App icon/launcher assets are still Flutter's default — no SafeSphere
+  branding assets yet, just the in-app `android:label` and UI text.

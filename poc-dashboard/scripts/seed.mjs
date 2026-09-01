@@ -23,6 +23,17 @@ const ZONES = [
   { name: 'Zone C — Relief Route Ward', lat: 12.9750, lng: 80.2200, count: 12, stalledCount: 2 },
 ];
 
+// Demo shelters/hospitals — normally placed live from the authority dashboard,
+// seeded here too so a fresh reseed still has something for the victim minimap
+// to show without anyone having to click through the placement flow first.
+const SAFE_POINTS = [
+  { type: 'shelter', name: 'Zone A Relief Camp', lat: 13.0910, lng: 80.2050, capacity: 120 },
+  { type: 'hospital', name: 'Riverside General Hospital', lat: 13.0795, lng: 80.2140, capacity: null },
+  { type: 'shelter', name: 'Zone B Community Hall', lat: 13.0230, lng: 80.2260, capacity: 200 },
+  { type: 'hospital', name: 'Low-Lying Ward Clinic', lat: 13.0140, lng: 80.2350, capacity: null },
+  { type: 'shelter', name: 'Zone C School Shelter', lat: 12.9800, lng: 80.2150, capacity: 80 },
+];
+
 // A stalled/distressed fix is more likely degraded (device down low, against a
 // body, partly indoors) than a normal outdoor open-sky reading.
 function mockAccuracy(isStalled) {
@@ -91,6 +102,21 @@ async function main() {
     console.error(insErr);
     process.exit(1);
   }
+
+  console.log('Clearing previous demo shelters/hospitals...');
+  const { error: spDelErr } = await supabase.from('safe_points').delete().not('id', 'is', null);
+  if (spDelErr) {
+    console.error(spDelErr);
+    process.exit(1);
+  }
+
+  console.log(`Inserting ${SAFE_POINTS.length} demo shelters/hospitals...`);
+  const { error: spInsErr } = await supabase.from('safe_points').insert(SAFE_POINTS);
+  if (spInsErr) {
+    console.error(spInsErr);
+    process.exit(1);
+  }
+
   console.log('Done. Zone B has a 7-device distress cluster; Zone C has 2 stalled devices that should stay unflagged.');
 }
 
