@@ -6,7 +6,177 @@ dates, not always 1:1 with commit timestamps — several work sessions were
 committed together in one batch (noted where relevant). Commit hashes refer
 to `main` in this repo.
 
-## [Unreleased] — 2026-09-02: post-launch loophole audit (round 2)
+## [Unreleased] — 2026-09-02 (part C): activity-aware escalation + a deeper Layer-1 bug fix
+
+User feedback on part B, verbatim: *"even after the notification, if
+there is no reply, its flagged as a problem. this exactly violates why
+we took this approach."* Correct — `fl_escalate_stale_incidents` never
+knew or cared about `checkin_requested_at`, so an unanswered check-in
+escalated to officers on the exact same timeline as if check-in didn't
+exist. For the actual target case (someone genuinely asleep), that's
+most nights, since a sleeping person is unlikely to consciously tap a
+notification.
+
+### Fixed — the deeper bug this led to
+Tracing why turned up something more serious than the escalation gap:
+**`fl_devices.last_touch_at` was being stamped unconditionally by the
+victim app's 60s background heartbeat, regardless of whether the user
+actually touched the phone.** Since that heartbeat runs as long as the
+app process is alive (a foreground service keeps it running in the
+background specifically for telemetry/mesh), `last_touch_at`
+effectively never went stale for any real, live app instance —
+`fl_stalled_devices`'s staleness check could only ever be satisfied by
+synthetic/seeded demo data (inserted via raw SQL with static
+timestamps), never by a genuinely unconscious victim's actual phone.
+**Layer 1 could not have worked for a real user as originally built.**
+Fixed: `SupabaseService.touchDevice()` now takes an explicit `touch`
+flag (default `false`); only `didChangeAppLifecycleState`'s real
+foreground-resume handler passes `touch: true`. The 60s heartbeat still
+updates motion/position/charging state, just never `last_touch_at`.
+
+### Changed
+- **`fl_escalate_stale_incidents()`**: before checking whether to
+  escalate anything, it now auto-resolves any cluster incident whose
+  member devices have **all** shown renewed real activity
+  (`last_touch_at`/`last_motion_at` moving past when the cluster was
+  flagged) — treated as an implicit "we're fine", equal in weight to an
+  explicit `'safe'` check-in response. `resolved_by` stays null, same
+  auto-resolve convention as the explicit path. This is more realistic
+  than requiring a conscious response: most sleeping-but-fine people
+  will naturally move within the window even without noticing a
+  notification, while someone genuinely unconscious won't move at all.
+  Applies to every cluster incident, not just check-in-gated ones.
+
+### Verified (real, committed SQL — three scenarios against the live DB)
+- **All 3 members show renewed activity** → auto-resolved
+  (`status: resolved`, `resolved_by: null`, `escalation_level` stayed 0,
+  never escalated).
+- **Partial (2 of 3) renewed activity** → still escalates normally
+  (`status: new`, `escalation_level: 1`) — one person moving doesn't
+  vouch for a still-stalled roommate, matching the explicit check-in
+  `'safe'` semantics.
+- **Zero renewed activity (everyone still stalled)** → still escalates
+  normally, unaffected — the pre-fix baseline behavior for a genuine
+  emergency is unchanged.
+- Victim-app side (`touch` flag): `flutter analyze` clean, `flutter
+  build apk --debug` succeeds. Not re-verified via a fresh on-device
+  emulator pass this round (the check-in feature's extensive on-device
+  testing in part B already exercised the same touchDevice() call
+  paths structurally; this change only narrows which calls set one
+  field) — flag if you want a full on-device re-pass before the demo.
+
+---
+
+## [Unreleased] — 2026-09-02 (part B): human-in-the-loop check-in + building exceptions
+
+The permanent fix for the false-positive loophole round 2 only narrowed
+(charging exclusion + night tiering) — a hotel full of sleeping guests
+inside a genuinely armed zone was still ambiguous. This adds a
+confirmation step instead of ever guessing.
+
+### Added
+- **`fl_zone_exceptions`** — officers mark a building (hotel, hospital)
+  inside an armed zone. Does NOT turn off detection there — every
+  cluster inside the radius is forced through the check-in gate
+  (`confidence='low'` + `checkin_requested_at` stamped) regardless of
+  time-of-day/device count, instead of ever auto-escalating straight to
+  high-confidence. A genuine victim inside a marked building is still
+  caught if nobody answers (falls through to the existing escalation
+  timeout) — marking a building doesn't make it invisible.
+- **`fl_incident_checkins`** + **`fl_respond_checkin(incident_id,
+  device_id, response)`** RPC — the victim's confirm/deny action.
+  `'help'` is a real human actively confirming distress, so it always
+  outranks the passive signal: confidence flips to `high` immediately
+  (the "second SOS button"). `'safe'` is recorded per-device and only
+  auto-resolves the whole incident once **every** member has confirmed —
+  one person doesn't vouch for the rest of a stalled group.
+  `resolved_by` stays null on an auto-resolve, distinguishing it from a
+  real officer resolve.
+- **`fl_incidents.checkin_requested_at`** — set whenever
+  `fl_detect_stillness_clusters` would otherwise mark a cluster
+  low-confidence (night tiering, or now also inside a marked building
+  exception).
+- **Victim app**: `flutter_local_notifications` (no FCM/push
+  infrastructure — rides the existing live Realtime connection) shows an
+  "Are you safe?" heads-up alert with sound/vibration when this device
+  is named in a check-in-gated cluster; tapping it (or the in-app dialog
+  if already foregrounded) opens two big buttons, "I NEED HELP" / "I'M
+  SAFE", wired to the new RPC. A catch-up query on every app start
+  covers a pending check-in that was requested while the app process
+  wasn't running to receive the live event (found as a real gap during
+  on-device testing — see Verified below).
+- **Dashboard**: "Building exceptions" panel — an "Add building
+  exception" placement mode (reusing the shelter/hospital map-click
+  pattern) with a zone/label/radius form, exception circles on the map,
+  and a sidebar list with remove. Incident cards and map popups now show
+  check-in status ("N/M responded", "confirmed NEED HELP" surfaced in
+  red) bulk-fetched from `fl_incident_checkins` alongside incidents.
+
+### Fixed (found while building this)
+- **RLS gap**: a victim's own device previously had no way to read a
+  cluster incident it was a member of at all — the existing policy only
+  matched `device_id` (SOS rows), never checked `member_device_ids`
+  (how cluster rows record affected devices). Blocked the check-in flow
+  before it could start, and was a real blind spot regardless — a new
+  policy checks `device_id = any(member_device_ids)`.
+- **Missing Android manifest permissions**: `POST_NOTIFICATIONS` (Android
+  13+ requires runtime consent even for local, non-push notifications)
+  and `VIBRATE`.
+- **Gradle build failure**: `flutter_local_notifications` requires core
+  library desugaring — added `isCoreLibraryDesugaringEnabled = true` +
+  `desugar_jdk_libs` dependency to the victim-app's `build.gradle.kts`.
+
+### Verified — real on-device testing (2026-09-02, `safesphere_test` emulator)
+All exercised through actual committed DB inserts (Realtime only fires
+on commits, not rolled-back test transactions) naming the real device as
+a cluster member, real taps/screenshots, and DB cross-checks:
+- Foreground: Realtime event → in-app dialog shown directly with correct
+  zone text.
+- "I NEED HELP" → DB confirmed `confidence: high, escalation_level: 1`,
+  `fl_incident_checkins` row `response: 'help'`.
+- "I'M SAFE" (single-member group) → DB confirmed `status: resolved`,
+  `resolved_by: null`.
+- Backgrounded app → real heads-up notification with sound/vibration
+  appeared in the shade → tapping it reopened the app straight to the
+  dialog → "I'M SAFE" → same correct auto-resolve.
+- **Real bug found and fixed via this testing**: the first test round
+  showed no visible dialog/notification and looked like a silent
+  failure. Root cause, confirmed by checking `fl_incident_checkins`
+  afterward: the app process actually restarted between test steps
+  (`adb shell am force-stop`/relaunch during the test sequence), which
+  killed the live Realtime subscription — an incident created while no
+  process was running to receive it was invisible forever with the
+  original design. Fixed by adding a one-time catch-up query on every
+  `CheckinService.start()` that checks for any already-pending check-in
+  this device hasn't answered yet, not just relying on the live feed
+  going forward. Re-verified after the fix: a fresh `force-stop` +
+  relaunch with a pre-existing unanswered check-in correctly surfaced it
+  immediately on the new process's start.
+- Building-exception routing and the dedup/night-tiering interaction
+  verified via rolled-back SQL transactions (schema-level, not
+  re-verified through the app UI this pass — dashboard placement UI was
+  build-verified via `npm run build` and manual code review only, not a
+  full browser E2E pass, given time constraints).
+- All test data (4 incidents, 1 device, their check-in rows) cleaned up
+  afterward; zone/severity state untouched (no zone state was changed
+  this pass, only inserted/deleted incident+device test rows).
+
+### Known gaps
+- Dashboard's building-exception UI was not run through a real browser
+  E2E pass this session (only `npm run build` + code review) — worth a
+  visual check before a demo.
+- The reliability caveat this documents plainly: this rides Realtime, so
+  it only fires while the app process is alive (the catch-up query now
+  covers "was dead, now restarted" — it does not help a device that
+  *stays* dead through the whole window). A stillness cluster needs 3+
+  devices, so the odds every one is simultaneously killed by the OS are
+  low; the existing escalation timeout still reaches officers either way
+  if nobody answers. A guaranteed wake-a-killed-app push needs FCM,
+  which stays out of scope.
+
+---
+
+## 2026-09-02: post-launch loophole audit (round 2)
 
 A follow-up audit on top of the six pre-build loophole fixes, focused on
 false positives, a real accumulating bug, and privacy. All three applied

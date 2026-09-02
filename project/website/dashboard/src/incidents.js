@@ -23,6 +23,18 @@ async function callRpc(name, args) {
   return data;
 }
 
+// Layer-1.5 check-in responses (see project/db/schema.sql's
+// fl_respond_checkin) — fetched in bulk alongside incidents so a card can
+// show "N of M checked in safe" without an N+1 query per card.
+export async function fetchIncidentCheckins() {
+  const { data, error } = await supabase.from('fl_incident_checkins').select('*');
+  if (error) {
+    console.error(error);
+    return [];
+  }
+  return data ?? [];
+}
+
 export const acknowledgeIncident = (id) => callRpc('fl_acknowledge_incident', { p_id: id });
 export const dispatchIncident = (id) => callRpc('fl_dispatch_incident', { p_id: id });
 export const resolveIncident = (id) => callRpc('fl_resolve_incident', { p_id: id });
@@ -54,5 +66,12 @@ export function subscribeIncidents(onChange) {
   return supabase
     .channel('fl-incidents-changes')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'fl_incidents' }, onChange)
+    .subscribe();
+}
+
+export function subscribeIncidentCheckins(onChange) {
+  return supabase
+    .channel('fl-incident-checkins-changes')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'fl_incident_checkins' }, onChange)
     .subscribe();
 }

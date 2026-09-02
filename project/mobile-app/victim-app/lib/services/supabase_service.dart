@@ -68,10 +68,24 @@ class SupabaseService {
     double? lat,
     double? lng,
     bool? isCharging,
+    bool touch = false,
   }) async {
     final nowIso = DateTime.now().toUtc().toIso8601String();
     await client.from('fl_devices').update({
-      'last_touch_at': nowIso,
+      // LOOPHOLE FIX (2026-09-02, part C): last_touch_at previously got
+      // stamped unconditionally on every call — including the 60s
+      // background heartbeat tick, regardless of whether the user
+      // actually touched the phone. Since that heartbeat runs as long as
+      // the app process is alive (the mesh/telemetry foreground service
+      // keeps it alive in the background), last_touch_at effectively
+      // NEVER went stale for a real running instance — meaning
+      // fl_stalled_devices's touch-staleness check could never fire for
+      // a genuinely unconscious victim whose phone still had the app
+      // running, only for synthetic/seeded demo data. Now `touch` must
+      // be explicitly passed true, reserved for a real signal — see
+      // didChangeAppLifecycleState in home_screen.dart, the only caller
+      // that passes it.
+      if (touch) 'last_touch_at': nowIso,
       if (motionAt != null) 'last_motion_at': motionAt.toUtc().toIso8601String(),
       // Layer-1 clustering keys off fl_devices.lat/lng directly — without
       // refreshing this periodically, a victim who moves after opening the
@@ -94,6 +108,23 @@ class SupabaseService {
   Future<List<RiskZone>> fetchRiskZones() async {
     final rows = await client.from('fl_risk_zones').select();
     return (rows as List).map((r) => RiskZone.fromJson(r as Map<String, dynamic>)).toList();
+  }
+
+  /// The victim's confirm/deny action for a check-in-gated cluster
+  /// incident — 'help' is the "second SOS button" (see
+  /// project/db/schema.sql's fl_respond_checkin for exactly what each
+  /// response does server-side).
+  Future<IncidentStatus> respondCheckin({
+    required String incidentId,
+    required String deviceId,
+    required String response,
+  }) async {
+    final row = await client.rpc('fl_respond_checkin', params: {
+      'p_incident_id': incidentId,
+      'p_device_id': deviceId,
+      'p_response': response,
+    });
+    return IncidentStatus.fromJson(row as Map<String, dynamic>);
   }
 
   Future<IncidentStatus> fetchIncidentStatus(String id) async {

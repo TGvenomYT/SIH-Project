@@ -88,6 +88,15 @@
         </section>
 
         <section class="clusters">
+          <h2>Building exceptions</h2>
+          <p class="section-hint">Mark a hotel, hospital, or other known-occupied building inside an armed zone. Detection there is NOT turned off — clusters always route through a check-in confirmation to the affected phones first, instead of ever paging officers directly, so a real flood every-night-false-alarm building stops spamming the queue without going blind to a genuine victim inside it.</p>
+          <div class="safe-point-buttons">
+            <button id="add-exception-btn" type="button" class="safe-point-btn safe-point-btn-shelter">🏨 Add building exception</button>
+          </div>
+          <div id="zone-exception-list" class="cluster-list"></div>
+        </section>
+
+        <section class="clusters">
           <h2>Shelters &amp; hospitals</h2>
           <div class="safe-point-buttons">
             <button id="add-shelter-btn" type="button" class="safe-point-btn safe-point-btn-shelter">⛺ Add shelter</button>

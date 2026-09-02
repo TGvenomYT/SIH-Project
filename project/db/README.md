@@ -5,7 +5,8 @@ shared across all three components against the same self-hosted Supabase
 instance the POC uses. **Applied 2026-08-31.**
 
 All tables are `fl_`-prefixed (`fl_profiles`, `fl_devices`, `fl_incidents`,
-`fl_safe_points`, `fl_risk_zones`, `fl_sms_fallback_log`) because this
+`fl_safe_points`, `fl_risk_zones`, `fl_sms_fallback_log`,
+`fl_zone_exceptions`, `fl_incident_checkins`) because this
 Postgres instance already has the POC's own unprefixed `devices`/
 `safe_points` tables (open-demo RLS) in the same `public` schema, plus
 unrelated tables from other projects on the same box. A real separate
@@ -62,6 +63,55 @@ reopen restores prior status) — all passed. Test script pattern: wrap in
 
 Leaves the POC's `devices`/`safe_points` tables completely untouched — the
 demo keeps working unaffected.
+
+## 2026-09-02 migration (part C) — activity-aware escalation + a deeper Layer-1 bug
+
+User-reported: an unanswered check-in still escalated to officers on the
+same timeline as if check-in didn't exist — for someone genuinely
+asleep (the whole target case), that's most nights. Root cause turned
+out to be deeper: `fl_devices.last_touch_at` was stamped unconditionally
+by the victim app's 60s background heartbeat regardless of real user
+interaction, so it never went stale for any live app instance — Layer 1
+could only ever fire against synthetic seeded demo data, not a real
+victim's phone. Fixed on both sides (full detail in `CHANGELOG.md`'s
+"part C" entry):
+- Victim app: `touchDevice()` only stamps `last_touch_at` on an explicit
+  `touch: true` call, reserved for a real foreground-resume signal.
+- `fl_escalate_stale_incidents()`: auto-resolves a cluster incident
+  whose members have ALL shown renewed real activity since it was
+  flagged, before ever checking whether to escalate it — an implicit
+  "we're fine" equal in weight to an explicit check-in `'safe'`
+  response. Verified against the live DB with three real scenarios (all
+  clear → auto-resolved; partial clear → still escalates; none clear →
+  still escalates, unaffected baseline).
+
+## 2026-09-02 migration (part B) — human-in-the-loop check-in + building exceptions
+
+Permanent fix for the false-positive loophole that part A's charging/
+night-tiering fix only narrowed. Full detail (design, verification,
+a real bug found and fixed during on-device testing) in the repo root
+`CHANGELOG.md`'s "part B" entry — summary here:
+
+- `fl_zone_exceptions`: officers mark a building inside an armed zone.
+  Does NOT disable detection there — every cluster inside the radius is
+  forced through `fl_respond_checkin` (below) instead of ever
+  auto-escalating straight to high-confidence.
+- `fl_incident_checkins` + `fl_respond_checkin(incident_id, device_id,
+  response)`: the victim's confirm/deny action. `'help'` immediately
+  flips confidence to high (the "second SOS button"); `'safe'` only
+  auto-resolves once every member device has responded.
+- `fl_incidents.checkin_requested_at`: set whenever
+  `fl_detect_stillness_clusters` would otherwise mark a cluster
+  low-confidence.
+- New RLS policy on `fl_incidents`: a device can now read a cluster
+  incident it's a member of (`member_device_ids`), not just its own
+  `device_id`-based SOS reports — this was a real gap before (a victim
+  had no way to see a cluster incident about themselves at all) and is
+  what makes the check-in Realtime flow possible.
+
+Applied live and verified via real committed inserts naming a real
+on-device Android emulator's device id as a cluster member (not just
+rolled-back SQL — Realtime only fires on commits).
 
 ## 2026-09-02 migration — post-launch loophole audit
 

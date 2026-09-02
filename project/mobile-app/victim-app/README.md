@@ -294,17 +294,70 @@ needs real hardware to close the loop — same category of gap as the
 mesh transport's "not yet verified on real two-phone hardware" caveat
 above. See `CHANGELOG.md` for full detail.
 
+## `last_touch_at` correctness fix (2026-09-02, part C)
+
+**A real, serious bug, found via user feedback that check-in silence was
+still escalating on the same timeline as before check-in existed.**
+`SupabaseService.touchDevice()` used to stamp `last_touch_at`
+unconditionally on every call, including the 60s background heartbeat
+tick — regardless of whether the user actually touched the phone. Since
+that heartbeat runs as long as the app process is alive (a foreground
+service keeps it running in the background for telemetry/mesh),
+`last_touch_at` effectively never went stale for any real, live app
+instance. **This meant Layer 1 stillness detection could not have fired
+for a genuine unconscious victim's actual phone — only for
+synthetic/seeded demo data inserted directly via SQL with static
+timestamps.** Fixed: `touchDevice()` now takes an explicit `touch`
+parameter (default `false`); only `didChangeAppLifecycleState`'s real
+foreground-resume handler passes `touch: true`. The periodic heartbeat
+still updates motion/position/charging state, just never
+`last_touch_at`. Paired with a server-side fix in
+`fl_escalate_stale_incidents` (see `project/db/README.md`) so renewed
+real activity now counts as an implicit "I'm fine" even without an
+explicit check-in tap. `flutter analyze`/`build apk --debug` verified
+clean; the escalation-logic half was verified with three real scenarios
+against the live DB (see `CHANGELOG.md`) — not re-run through a fresh
+on-device emulator pass this round.
+
+## Layer 1.5 — human-in-the-loop check-in (2026-09-02, part B)
+
+Permanent fix for the false-positive gap above (charging/night-tiering
+narrowed it, didn't eliminate it). `lib/services/checkin_service.dart`
+watches for a cluster incident naming this device in `member_device_ids`
+with `checkin_requested_at` set; `lib/screens/checkin_dialog.dart` is the
+two-button "Are you safe?" confirmation ("I NEED HELP" / "I'M SAFE"),
+wired to the new `fl_respond_checkin` RPC. No FCM/push — rides the
+existing Realtime connection via `flutter_local_notifications` (local,
+not remote, notifications), so it only fires while the app process is
+alive; a one-time catch-up query on every launch covers a check-in that
+was requested while the process wasn't running to see the live event
+(added after real on-device testing found this gap — see `CHANGELOG.md`).
+
+**Verified real, on-device** (not just simulated): foreground dialog
+trigger, "I NEED HELP" → DB confidence flips to high + escalates,
+"I'M SAFE" → auto-resolves once all members confirm (`resolved_by`
+stays null, distinguishing it from an officer resolve), backgrounded
+heads-up notification with sound/vibration → tap reopens the app
+straight to the dialog, and the restart catch-up query. Needs
+`android.permission.POST_NOTIFICATIONS` (Android 13+) — the app requests
+it at first launch; denying it silently falls back to in-app-dialog-only
+(still works whenever the app happens to be foregrounded, just no
+background alert).
+
 ## Known gaps / simplifications
 
 - No SMS (Exotel) transport — still fully deferred, no code exists.
 - Mesh transport (see above) covers report only, not cancel; no
   encryption; not yet verified on real two-phone hardware.
 - Zone assignment is a manual first-launch picker, not geofencing —
-  compounds the false-positive problem above, since a zone can't be armed
-  more precisely than "the whole ward." Deferred (see `project/db/README.md`'s
-  "not fixed" note).
+  building-level exceptions (see `project/db/README.md`) are the actual
+  fix for the false-positive problem this caused, so this is no longer
+  blocking — but genuinely finer geofencing is still not built.
 - App icon/launcher assets are still Flutter's default — no SafeSphere
   branding assets yet, just the in-app `android:label` and UI text.
+- Check-in notification action buttons are tap-to-open, not inline
+  notification actions (simpler and more robust to build correctly under
+  deadline — see the reliability note in the CHANGELOG's "part B" entry).
 - **`flutter test` currently fails** (pre-existing, see above) — the
   `widget_test.dart` zone-picker test hits a `!timersPending` assertion
   unrelated to any app-logic change. Worth a fresh look before the demo.

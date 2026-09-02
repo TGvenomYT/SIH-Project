@@ -52,6 +52,43 @@
 --      polling before this fix).
 --   9. Privacy — officers had blanket, unaudited read access to every
 --      phone's raw live location via fl_devices, unused by any built UI.
+--
+-- 2026-09-02 (same day, part B) — human-in-the-loop check-in system
+-- ("Layer 1.5") + building-level zone exceptions, the permanent fix for
+-- loophole #7 (charging/night-tiering only narrowed it, didn't eliminate
+-- it — a hotel full of sleeping guests inside a genuinely armed zone was
+-- still ambiguous). Any cluster that would be low-confidence (night
+-- tiering, or now also anything inside a marked fl_zone_exceptions
+-- building) gets checkin_requested_at stamped instead of just sitting
+-- deprioritized; member devices see it via Realtime and can respond
+-- 'help' (the victim's own "second SOS button" — immediately flips to
+-- high-confidence) or 'safe' (only auto-resolves once EVERY member has
+-- confirmed). Building exceptions deliberately do NOT turn off detection
+-- for a marked location (that would hide a genuine victim inside a
+-- marked building) — they force every cluster there through the same
+-- check-in gate instead. Also fixed while building this: victims
+-- previously had no RLS path to read a cluster incident they were a
+-- member of at all (only device_id-based SOS incidents were readable),
+-- a real gap on its own.
+--
+-- 2026-09-02 (same day, part C) — silence used to still escalate on the
+-- exact same timeline as before check-in existed (fl_escalate_stale_incidents
+-- didn't know or care about checkin_requested_at at all), defeating the
+-- whole point for the actual target case: someone genuinely asleep is
+-- very unlikely to consciously answer a notification. Root cause found
+-- while fixing this: the victim app's 60s background heartbeat was
+-- stamping last_touch_at unconditionally on every tick, regardless of
+-- real user interaction — since that heartbeat runs as long as the app
+-- process is alive, last_touch_at effectively never went stale for any
+-- live app instance, only for synthetic/seeded demo data. This meant
+-- Layer 1 could never actually fire for a real device either way, a
+-- deeper bug than the escalation issue alone. Fixed both: last_touch_at
+-- now only bumps on a genuine app-foreground-resume signal (see
+-- touchDevice() in the victim app), and fl_escalate_stale_incidents now
+-- auto-resolves a cluster incident whose members have ALL shown renewed
+-- real activity since it was flagged, treating that as an implicit
+-- "we're fine" on par with an explicit 'safe' response, before ever
+-- checking whether to escalate it on elapsed time.
 
 create extension if not exists pgcrypto;
 create extension if not exists "uuid-ossp"; -- uuid_generate_v5/uuid_ns_url, used for deterministic cluster ids
@@ -189,7 +226,12 @@ create table fl_incidents (
   escalation_level int not null default 0,
   last_escalated_at timestamptz,
   -- ^ LOOPHOLE FIX #5
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  checkin_requested_at timestamptz
+  -- ^ LOOPHOLE FIX (2026-09-02, part B): set on a cluster incident that
+  -- would otherwise be low-confidence (night tiering, or inside a marked
+  -- fl_zone_exceptions building) instead of just deprioritizing it — see
+  -- fl_respond_checkin below.
 );
 
 create index fl_incidents_status_idx on fl_incidents (status);
@@ -207,6 +249,41 @@ create table fl_safe_points (
   contact_phone text,
   created_by uuid references fl_profiles (id),
   created_at timestamptz not null default now()
+);
+
+-- ── LOOPHOLE FIX (2026-09-02, part B): building-level zone exceptions ──
+-- Does NOT turn off detection for a marked location — a cluster forming
+-- here still gets raised, just always routed through fl_respond_checkin
+-- (see fl_detect_stillness_clusters) instead of ever auto-escalating
+-- straight to high-confidence, regardless of time-of-day/device count.
+-- A genuine victim inside a marked building is still caught if nobody
+-- answers the check-in (falls through to the existing escalation
+-- timeout) — a real trapped/unconscious victim doesn't become invisible
+-- just because the building is known to produce false alarms normally.
+create table fl_zone_exceptions (
+  id uuid primary key default gen_random_uuid(),
+  zone text not null references fl_risk_zones (zone) on delete cascade,
+  label text not null,
+  lat double precision not null,
+  lng double precision not null,
+  radius_m int not null default 60,
+  created_by uuid references fl_profiles (id),
+  created_at timestamptz not null default now()
+);
+
+create index fl_zone_exceptions_zone_idx on fl_zone_exceptions (zone);
+
+-- ── LOOPHOLE FIX (2026-09-02, part B): human-in-the-loop check-in ──
+-- One row per (incident, responding device). 'help' is the victim's own
+-- "second SOS button" (see fl_respond_checkin); 'safe' only clears the
+-- whole incident once every member device has responded — one person
+-- checking in doesn't vouch for the rest of a stalled group.
+create table fl_incident_checkins (
+  incident_id uuid not null references fl_incidents (id) on delete cascade,
+  device_id uuid not null references fl_devices (id) on delete cascade,
+  response text not null check (response in ('safe', 'help')),
+  responded_at timestamptz not null default now(),
+  primary key (incident_id, device_id)
 );
 
 -- ── SMS fallback audit trail (Exotel) ───────────────────────
@@ -432,6 +509,68 @@ begin
 end;
 $$;
 
+-- LOOPHOLE FIX (2026-09-02, part B): the victim's own confirm/deny action
+-- for a check-in-gated cluster. 'help' is a real human actively
+-- confirming distress — it always outranks an ambiguous passive signal,
+-- so it immediately flips confidence to high (the "second SOS button").
+-- 'safe' is recorded per-device and only auto-resolves the whole
+-- incident once EVERY member has confirmed — one person doesn't vouch
+-- for the rest of a stalled group. resolved_by stays null on an
+-- auto-resolve, distinguishing it from a real officer resolve in the UI.
+create or replace function fl_respond_checkin(p_incident_id uuid, p_device_id uuid, p_response text)
+returns fl_incidents
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_owner uuid;
+  v_row fl_incidents;
+  v_total_members int;
+  v_safe_count int;
+begin
+  if p_response not in ('safe', 'help') then
+    raise exception 'invalid check-in response';
+  end if;
+
+  select owner_id into v_owner from fl_devices where id = p_device_id;
+  if v_owner is null or v_owner <> auth.uid() then
+    raise exception 'device does not belong to caller';
+  end if;
+
+  insert into fl_incident_checkins (incident_id, device_id, response)
+  values (p_incident_id, p_device_id, p_response)
+  on conflict (incident_id, device_id) do update
+    set response = excluded.response, responded_at = now();
+
+  if p_response = 'help' then
+    update fl_incidents
+      set confidence = 'high',
+          escalation_level = greatest(escalation_level, 1),
+          last_escalated_at = now()
+      where id = p_incident_id and status in ('new', 'acknowledged')
+      returning * into v_row;
+  else
+    select array_length(member_device_ids, 1) into v_total_members
+      from fl_incidents where id = p_incident_id;
+    select count(*) into v_safe_count
+      from fl_incident_checkins where incident_id = p_incident_id and response = 'safe';
+
+    if v_total_members is not null and v_safe_count >= v_total_members then
+      update fl_incidents
+        set status = 'resolved', resolved_at = now()
+        where id = p_incident_id and status in ('new', 'acknowledged')
+        returning * into v_row;
+    end if;
+  end if;
+
+  if v_row.id is null then
+    select * into v_row from fl_incidents where id = p_incident_id;
+  end if;
+  return v_row;
+end;
+$$;
+
 create or replace function fl_haversine_m(
   lat1 double precision, lng1 double precision, lat2 double precision, lng2 double precision
 ) returns double precision
@@ -448,10 +587,10 @@ $$;
 -- below can require longer stillness overnight, and charging devices are
 -- excluded outright — a phone on a charger, away from its owner, is a
 -- weak signal for "victim" and was previously indistinguishable from a
--- dropped one. Neither of these fully solves the "hotel full of sleeping
--- guests inside a genuinely armed flood zone" case (zone-arming only ever
--- filtered out zones that AREN'T flooding — it does nothing once a zone
--- genuinely is), but between the two this meaningfully narrows it.
+-- dropped one. Combined with the check-in system (fl_respond_checkin
+-- above) and building exceptions (fl_zone_exceptions), the "hotel full
+-- of sleeping guests inside a genuinely armed flood zone" case is now
+-- fully handled end to end, not just narrowed.
 create or replace function fl_stalled_devices(p_zone text, p_min_still_minutes int default 20)
 returns table (id uuid, lat double precision, lng double precision)
 language sql stable
@@ -492,6 +631,12 @@ $$;
 -- and the group re-forms afterward. This also fixes auto-escalation
 -- (loophole fix #5), which was previously defeated by the escalation
 -- clock resetting every time a "new" duplicate row appeared.
+--
+-- LOOPHOLE FIX (2026-09-02, part B): any cluster landing as low-
+-- confidence (night tiering, as before) — or now ANY cluster whose
+-- centroid falls inside a marked fl_zone_exceptions building, regardless
+-- of time-of-day/device count — gets checkin_requested_at stamped
+-- instead of just sitting deprioritized. See fl_respond_checkin.
 create or replace function fl_detect_stillness_clusters()
 returns setof fl_incidents
 language plpgsql
@@ -506,6 +651,7 @@ declare
   v_min_still_minutes int;
   v_night_bonus int;
   v_confidence text;
+  v_in_exception boolean;
   v_existing_id uuid;
 begin
   v_is_night := extract(hour from (now() at time zone 'Asia/Kolkata')) >= 23
@@ -542,7 +688,14 @@ begin
         continue;
       end if;
 
+      select exists (
+        select 1 from fl_zone_exceptions e
+        where e.zone = v_zone.zone
+          and fl_haversine_m(e.lat, e.lng, v_group.centroid_lat, v_group.centroid_lng) <= e.radius_m
+      ) into v_in_exception;
+
       v_confidence := case
+        when v_in_exception then 'low'
         when v_is_night and v_group.member_count < v_min_devices + v_night_bonus then 'low'
         when v_group.member_count > v_min_devices then 'high'
         when v_zone.severity = 'severe' then 'high'
@@ -562,11 +715,18 @@ begin
           set member_device_ids = v_group.member_ids,
               lat = v_group.centroid_lat,
               lng = v_group.centroid_lng,
-              confidence = v_confidence
+              confidence = v_confidence,
+              checkin_requested_at = case
+                when v_confidence = 'low' and checkin_requested_at is null then now()
+                else checkin_requested_at
+              end
           where id = v_existing_id;
       else
-        insert into fl_incidents (source, lat, lng, zone, member_device_ids, confidence)
-        values ('cluster', v_group.centroid_lat, v_group.centroid_lng, v_zone.zone, v_group.member_ids, v_confidence);
+        insert into fl_incidents (source, lat, lng, zone, member_device_ids, confidence, checkin_requested_at)
+        values (
+          'cluster', v_group.centroid_lat, v_group.centroid_lng, v_zone.zone, v_group.member_ids, v_confidence,
+          case when v_confidence = 'low' then now() else null end
+        );
       end if;
     end loop;
   end loop;
@@ -580,6 +740,27 @@ $$;
 -- — polled client-side on an interval in the absence of pg_cron on this
 -- shared instance. Thresholds are deliberately tighter for higher-trust
 -- sources (SOS) than for passive/low-confidence ones.
+--
+-- LOOPHOLE FIX (2026-09-02, part C): the check-in system (fl_respond_checkin)
+-- only helped when someone was AWAKE to consciously answer it — for the
+-- actual target case (someone genuinely asleep), an unanswered check-in
+-- used to escalate on the exact same timeline as if check-in didn't
+-- exist, defeating the reason it was built. Fixed by treating renewed
+-- REAL activity (last_touch_at/last_motion_at moving past when the
+-- cluster was flagged — now a trustworthy signal since the false
+-- "heartbeat" bump was removed, see touchDevice()'s doc comment in the
+-- victim-app) as an implicit "we're fine", equal in weight to an
+-- explicit 'safe' response: a cluster incident whose members have ALL
+-- shown real activity since it was flagged is auto-resolved before the
+-- escalation check ever runs, rather than escalated on elapsed time
+-- alone. This is more realistic than requiring a conscious response —
+-- most sleeping-but-fine people will naturally move within the window
+-- even without noticing a notification, while someone genuinely
+-- unconscious won't move at all. resolved_by stays null, matching the
+-- explicit check-in auto-resolve convention. Applies to every cluster
+-- incident, not just check-in-gated ones — a high-confidence cluster
+-- whose members are all clearly active again shouldn't keep escalating
+-- either.
 create or replace function fl_escalate_stale_incidents()
 returns setof fl_incidents
 language plpgsql
@@ -587,6 +768,18 @@ security definer
 set search_path = public
 as $$
 begin
+  update fl_incidents
+    set status = 'resolved', resolved_at = now()
+    where source = 'cluster'
+      and status in ('new', 'acknowledged')
+      and member_device_ids is not null
+      and not exists (
+        select 1 from fl_devices d
+        where d.id = any(fl_incidents.member_device_ids)
+          and d.last_touch_at <= coalesce(fl_incidents.checkin_requested_at, fl_incidents.reported_at)
+          and d.last_motion_at <= coalesce(fl_incidents.checkin_requested_at, fl_incidents.reported_at)
+      );
+
   return query
   update fl_incidents set
     escalation_level = escalation_level + 1,
@@ -616,6 +809,8 @@ alter table fl_risk_zones enable row level security;
 alter table fl_incidents enable row level security;
 alter table fl_safe_points enable row level security;
 alter table fl_sms_fallback_log enable row level security;
+alter table fl_zone_exceptions enable row level security;
+alter table fl_incident_checkins enable row level security;
 
 -- fl_profiles: an officer can read their own row and every other
 -- officer's (dashboard needs to show who resolved what); only an admin
@@ -678,6 +873,38 @@ create policy "fl_incidents: reporter reads own device incidents" on fl_incident
   for select using (
     device_id in (select id from fl_devices where owner_id = auth.uid())
   );
+-- LOOPHOLE FIX (2026-09-02, part B): victims previously had NO RLS path
+-- to read a cluster incident they were a member of at all — only
+-- device_id-based SOS incidents were readable (member_device_ids, how
+-- cluster rows record affected devices, was never checked). This blocked
+-- the check-in flow before it could start, and was a real blind spot on
+-- its own regardless.
+create policy "fl_incidents: reporter reads cluster incidents as a member" on fl_incidents
+  for select using (
+    exists (
+      select 1 from fl_devices d
+      where d.owner_id = auth.uid() and d.id = any(fl_incidents.member_device_ids)
+    )
+  );
+
+-- fl_zone_exceptions: officers only (both read and write) — see the
+-- table's own comment above for why a marked building still gets
+-- detected, just always check-in-gated, rather than excluded.
+create policy "fl_zone_exceptions: officers read all" on fl_zone_exceptions
+  for select using (exists (select 1 from fl_profiles p where p.id = auth.uid()));
+create policy "fl_zone_exceptions: officers write" on fl_zone_exceptions
+  for insert with check (exists (select 1 from fl_profiles p where p.id = auth.uid()));
+create policy "fl_zone_exceptions: officers delete" on fl_zone_exceptions
+  for delete using (exists (select 1 from fl_profiles p where p.id = auth.uid()));
+
+-- fl_incident_checkins: officers read all (dashboard/police-app
+-- visibility); a device reads only its own responses. No insert policy
+-- on purpose — same "all writes through the RPC" pattern as fl_incidents,
+-- so fl_respond_checkin is the only path.
+create policy "fl_incident_checkins: officers read all" on fl_incident_checkins
+  for select using (exists (select 1 from fl_profiles p where p.id = auth.uid()));
+create policy "fl_incident_checkins: device reads own responses" on fl_incident_checkins
+  for select using (device_id in (select id from fl_devices where owner_id = auth.uid()));
 
 -- fl_safe_points: public read (victims need to see shelters/hospitals on
 -- their minimap without logging in as an officer); only officers write.
@@ -705,11 +932,13 @@ grant execute on function fl_resolve_incident to authenticated;
 grant execute on function fl_reopen_incident to authenticated;
 grant execute on function fl_detect_stillness_clusters to authenticated;
 grant execute on function fl_escalate_stale_incidents to authenticated;
+grant execute on function fl_respond_checkin to authenticated;
 
 -- ============================================================
 -- Realtime
 -- ============================================================
 alter publication supabase_realtime add table fl_devices;
 alter publication supabase_realtime add table fl_incidents;
+alter publication supabase_realtime add table fl_incident_checkins;
 alter publication supabase_realtime add table fl_safe_points;
 alter publication supabase_realtime add table fl_risk_zones;

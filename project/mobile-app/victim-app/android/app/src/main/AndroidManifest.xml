@@ -13,6 +13,14 @@
     <uses-permission android:minSdkVersion="31" android:name="android.permission.BLUETOOTH_CONNECT"/>
     <uses-permission android:minSdkVersion="31" android:name="android.permission.BLUETOOTH_SCAN"/>
     <uses-permission android:minSdkVersion="32" android:name="android.permission.NEARBY_WIFI_DEVICES"/>
+
+    <!-- Layer-1.5 check-in alerts: a stillness-cluster confirmation prompt
+         ("are you safe?") delivered as a local notification when the app
+         receives it via a live Realtime subscription — see
+         lib/services/checkin_service.dart. Android 13+ requires runtime
+         consent for this even for local (non-push) notifications. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.VIBRATE"/>
     <application
         android:label="SafeSphere"
         android:name="${applicationName}"

@@ -54,6 +54,17 @@ disabled on this Supabase instance; see Known gaps below).
   idempotent by design — safe with multiple dashboards open at once.
 - **Safe points**: shelter/hospital placement, ported from `poc-dashboard/`,
   writing `fl_safe_points`.
+- **Building exceptions (2026-09-02, part B)**: "Add building exception"
+  placement mode (same map-click UX as safe points) writes
+  `fl_zone_exceptions` — marking a hotel/hospital inside an armed zone
+  routes every cluster there through the check-in confirmation instead of
+  ever auto-escalating straight to high-confidence, without turning
+  detection off for that spot. Incident cards/popups also show check-in
+  status ("N/M responded", a red "confirmed NEED HELP" flag) from
+  `fl_incident_checkins`. See `CHANGELOG.md`'s "part B" entry and
+  `project/db/README.md` for the full design/reasoning. **Not run through
+  a real browser E2E pass this round** — only `npm run build` + code
+  review; worth a visual check before a demo.
 
 ## Verified against the live backend (2026-08-31)
 

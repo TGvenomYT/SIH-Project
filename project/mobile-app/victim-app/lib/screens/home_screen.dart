@@ -4,9 +4,11 @@ import 'package:battery_plus/battery_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 
+import '../services/checkin_service.dart';
 import '../services/location_service.dart';
 import '../services/supabase_service.dart';
 import 'bystander_tab.dart';
+import 'checkin_dialog.dart';
 import 'map_tab.dart';
 import 'sos_tab.dart';
 import '../theme/app_theme.dart';
@@ -35,6 +37,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   // only privacy cost.
   bool _zoneActive = false;
   int _telemetryTick = 0;
+  CheckinService? _checkinService;
+  StreamSubscription<CheckinPrompt>? _checkinSub;
 
   @override
   void initState() {
@@ -60,10 +64,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // Bluetooth/nearby permissions just falls back to direct-only, silently.
     unawaited(widget.supabaseService.transmission.start('SafeSphere-$id'));
 
-    // Layer-1 passive telemetry: last_touch_at bumps on real app foreground
-    // interaction (see didChangeAppLifecycleState below); last_motion_at
-    // bumps from a lightweight accelerometer threshold, both on a shared
-    // ~60s upload interval so an idle-but-open app doesn't spam the DB.
+    // Layer 1.5: human-in-the-loop check-in — see checkin_service.dart.
+    // Started after the device row exists (it needs the device id to know
+    // which incidents are "about me") but doesn't block anything else.
+    _checkinService = CheckinService(widget.supabaseService.client, id);
+    unawaited(_checkinService!.start());
+    _checkinSub = _checkinService!.prompts.listen(_onCheckinPrompt);
+
+    // Layer-1 passive telemetry: last_touch_at bumps ONLY on a real app
+    // foreground resume (see didChangeAppLifecycleState below) — the 60s
+    // timer below intentionally never touches it (LOOPHOLE FIX,
+    // 2026-09-02, part C: it used to, which meant last_touch_at never
+    // went stale for any live app instance, only synthetic demo data —
+    // see touchDevice()'s doc comment in supabase_service.dart).
+    // last_motion_at bumps from a lightweight accelerometer threshold on
+    // that same ~60s interval, batched so an idle-but-open app doesn't
+    // spam the DB with every individual jostle.
     _accelSub = accelerometerEventStream().listen((e) {
       final magnitude = e.x.abs() + e.y.abs() + e.z.abs();
       if ((magnitude - 9.8).abs() > 1.5) {
@@ -85,8 +101,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
       if (!_zoneActive) {
         // PRIVACY FIX: no active flood risk in this zone, so no precise
-        // GPS fetch/upload this tick — just a touch bump so the device
-        // row doesn't look abandoned. See field doc comment above.
+        // GPS fetch/upload this tick — just a heartbeat (motion/charging
+        // state only, NOT last_touch_at — see touchDevice()'s doc
+        // comment for why that must stay a real-signal-only field).
         widget.supabaseService.touchDevice(
           _deviceId!,
           motionAt: _lastMotionAt,
@@ -95,9 +112,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         return;
       }
 
-      // Refresh position too, not just the touch/motion timestamps — see
+      // Refresh position too, not just the motion timestamp — see
       // touchDevice()'s doc comment for why a stale position undermines
-      // Layer-1 clustering.
+      // Layer-1 clustering. Still not a `touch:` bump — see above.
       final fix = await LocationService().getCurrentFix();
       widget.supabaseService.touchDevice(
         _deviceId!,
@@ -119,6 +136,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  void _onCheckinPrompt(CheckinPrompt prompt) {
+    if (!mounted || _deviceId == null) return;
+    showCheckinDialog(
+      context,
+      supabaseService: widget.supabaseService,
+      checkinService: _checkinService!,
+      deviceId: _deviceId!,
+      prompt: prompt,
+    );
+  }
+
   Future<bool> _isCharging() async {
     try {
       final state = await _battery.batteryState;
@@ -131,8 +159,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && _deviceId != null) {
+      // The one real "touch" signal: a human brought this app to the
+      // foreground, which a background heartbeat can never fake.
       _lastMotionAt = DateTime.now();
-      widget.supabaseService.touchDevice(_deviceId!, motionAt: _lastMotionAt);
+      widget.supabaseService.touchDevice(_deviceId!, motionAt: _lastMotionAt, touch: true);
     }
   }
 
@@ -141,6 +171,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _accelSub?.cancel();
     _telemetryTimer?.cancel();
+    _checkinSub?.cancel();
+    _checkinService?.dispose();
     super.dispose();
   }
 

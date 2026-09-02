@@ -5,12 +5,14 @@ import { supabase } from './supabaseClient.js';
 import { getSession, getProfile, signUp, signIn, signOut, onAuthStateChange } from './auth.js';
 import {
   fetchIncidents,
+  fetchIncidentCheckins,
   acknowledgeIncident,
   dispatchIncident,
   resolveIncident,
   reopenIncident,
   startBackgroundPolling,
   subscribeIncidents,
+  subscribeIncidentCheckins,
 } from './incidents.js';
 import { fetchRiskZones, setZoneActive, setZoneSeverity, declareZone, subscribeRiskZones } from './riskZones.js';
 import {
@@ -23,6 +25,7 @@ import {
   escapeHtml,
   escapeAttr,
 } from './safePoints.js';
+import { fetchZoneExceptions, addZoneException, deleteZoneException, subscribeZoneExceptions } from './zoneExceptions.js';
 
 const COLORS = {
   sos: '#d6489a',
@@ -217,9 +220,12 @@ function startApp() {
 
   const markersLayer = L.layerGroup().addTo(map);
   const safePointsLayer = L.layerGroup().addTo(map);
+  const exceptionsLayer = L.layerGroup().addTo(map);
 
   let latestIncidents = [];
   let latestZones = [];
+  let latestCheckins = [];
+  let latestExceptions = [];
   let mapFitted = false;
   let placementMode = null;
   // Cards are re-rendered from scratch on every poll/realtime refresh (full
@@ -235,6 +241,17 @@ function startApp() {
     return accuracyM <= 50 ? 'GPS-quality fix' : 'coarse, network-based fix';
   }
 
+  // Layer-1.5 check-in status (fl_incident_checkins) — bulk-fetched
+  // alongside incidents, matched here rather than per-card queried.
+  function checkinSummary(inc) {
+    if (!inc.checkin_requested_at) return null;
+    const total = inc.member_device_ids?.length ?? 0;
+    const responses = latestCheckins.filter((c) => c.incident_id === inc.id);
+    const safe = responses.filter((c) => c.response === 'safe').length;
+    const help = responses.filter((c) => c.response === 'help').length;
+    return { total, safe, help, responded: responses.length };
+  }
+
   function markerColor(incident) {
     if (incident.source === 'sos') return COLORS.sos;
     if (incident.source === 'bystander') return COLORS.bystander;
@@ -244,6 +261,23 @@ function startApp() {
   function renderMap(incidents, safePoints) {
     markersLayer.clearLayers();
     safePointsLayer.clearLayers();
+    exceptionsLayer.clearLayers();
+
+    for (const ex of latestExceptions) {
+      L.circle([ex.lat, ex.lng], {
+        radius: ex.radius_m,
+        color: '#fdc500',
+        weight: 1,
+        fillColor: '#fdc500',
+        fillOpacity: 0.08,
+      })
+        .addTo(exceptionsLayer)
+        .bindPopup(
+          `<b>🏨 ${escapeHtml(ex.label)}</b><br>${escapeHtml(ex.zone)} &middot; ${ex.radius_m}m radius<br>` +
+            `<i>Clusters here always require a check-in confirmation instead of auto-escalating.</i><br>` +
+            `<button type="button" class="exception-delete safe-point-delete" data-id="${ex.id}">Remove</button>`
+        );
+    }
 
     const withCoords = incidents.filter((i) => i.lat != null && i.lng != null);
 
@@ -295,6 +329,11 @@ function startApp() {
       (inc.transport === 'mesh' && inc.hop_count != null ? `<br>via mesh relay, ${inc.hop_count} hop${inc.hop_count === 1 ? '' : 's'}` : '') +
       (inc.cancel_requested_at && inc.status !== 'cancelled'
         ? `<br><b style="color:#d6489a">victim attempted to cancel at ${new Date(inc.cancel_requested_at).toLocaleTimeString()}</b>`
+        : '') +
+      (checkinSummary(inc)
+        ? `<br><i>check-in: ${checkinSummary(inc).responded}/${checkinSummary(inc).total} responded` +
+          (checkinSummary(inc).help > 0 ? ` — <b style="color:#d6489a">${checkinSummary(inc).help} need help</b>` : '') +
+          `</i>`
         : '');
   }
 
@@ -308,6 +347,16 @@ function startApp() {
     const meshNote = inc.transport === 'mesh' && inc.hop_count != null
       ? `<div class="detail">via mesh relay &middot; ${inc.hop_count} hop${inc.hop_count === 1 ? '' : 's'}</div>`
       : '';
+    const checkin = checkinSummary(inc);
+    // LOOPHOLE FIX (2026-09-02, part B): a low-confidence cluster this
+    // ambiguous doesn't just sit deprioritized anymore — it's actively
+    // waiting on a human confirmation from the affected phones
+    // themselves. help>0 is the victim's own "second SOS button" firing.
+    const checkinNote = checkin
+      ? `<div class="detail${checkin.help > 0 ? ' cancel-note' : ''}">check-in: ${checkin.responded}/${checkin.total} responded` +
+        (checkin.help > 0 ? ` — <b>${checkin.help} confirmed NEED HELP</b>` : checkin.safe > 0 ? ` (${checkin.safe} safe so far)` : ' — awaiting response') +
+        `</div>`
+      : '';
     const coords = inc.lat != null ? `${inc.lat.toFixed(5)}, ${inc.lng.toFixed(5)}` : 'no location yet';
     const cardAnim = animate ? ' card-enter' : '';
     const style = animate ? ` style="--enter-i: ${idx}"` : '';
@@ -316,6 +365,7 @@ function startApp() {
       <div class="detail">${coords} &middot; ±${Math.round(inc.accuracy_m ?? 0)}m (${fixQuality(inc.accuracy_m)})</div>
       ${inc.note ? `<div class="note">&ldquo;${escapeHtml(inc.note)}&rdquo;</div>` : ''}
       ${meshNote}
+      ${checkinNote}
       ${cancelNote}
       <div class="card-footer">
         <span class="status-pill">${STATUS_LABEL[inc.status]}</span>
@@ -431,6 +481,43 @@ function startApp() {
       : '<p class="empty-state">No zones declared yet.</p>';
   }
 
+  // ── Building exceptions (LOOPHOLE FIX, 2026-09-02, part B) ──
+  // Marking a building here does NOT turn off Layer-1 detection there —
+  // every cluster inside the radius always routes through the check-in
+  // confirmation instead of auto-escalating straight to high-confidence.
+  // See fl_zone_exceptions / fl_detect_stillness_clusters in schema.sql.
+  function zoneExceptionRowHtml(e) {
+    return `<div class="zone-row">
+      <div class="zone-row-main">
+        <span class="zone-name">🏨 ${escapeHtml(e.label)}</span>
+        <span class="detail">${escapeHtml(e.zone)} &middot; ${e.radius_m}m radius</span>
+      </div>
+      <button type="button" class="exception-delete safe-point-delete" data-id="${e.id}">Remove</button>
+    </div>`;
+  }
+
+  async function loadAndRenderZoneExceptions() {
+    latestExceptions = await fetchZoneExceptions();
+    document.getElementById('zone-exception-list').innerHTML = latestExceptions.length
+      ? latestExceptions.map(zoneExceptionRowHtml).join('')
+      : '<p class="empty-state">No building exceptions marked yet.</p>';
+    renderMap(latestIncidents, latestSafePoints);
+  }
+
+  document.getElementById('zone-exception-list').addEventListener('click', async (e) => {
+    const btn = e.target.closest('.exception-delete');
+    if (!btn) return;
+    btn.disabled = true;
+    try {
+      await deleteZoneException(btn.dataset.id);
+      await loadAndRenderZoneExceptions();
+    } catch (err) {
+      console.error(err);
+      alert('Could not remove — check the console.');
+      btn.disabled = false;
+    }
+  });
+
   document.getElementById('risk-zone-list').addEventListener('change', async (e) => {
     if (e.target.classList.contains('zone-toggle')) {
       try {
@@ -465,14 +552,17 @@ function startApp() {
   });
 
   // ── Safe points ──
+  const PLACEMENT_LABEL = { ...SAFE_POINT_LABEL, exception: 'building exception' };
+
   function setPlacementMode(mode) {
     placementMode = mode;
     document.getElementById('add-shelter-btn').classList.toggle('armed', mode === 'shelter');
     document.getElementById('add-hospital-btn').classList.toggle('armed', mode === 'hospital');
+    document.getElementById('add-exception-btn').classList.toggle('armed', mode === 'exception');
     document.getElementById('map').classList.toggle('placement-armed', Boolean(mode));
     const hint = document.getElementById('placement-hint');
     if (mode) {
-      hint.textContent = `Click the map to place a ${SAFE_POINT_LABEL[mode].toLowerCase()} — Esc to cancel.`;
+      hint.textContent = `Click the map to place a ${PLACEMENT_LABEL[mode].toLowerCase()} — Esc to cancel.`;
       hint.classList.remove('hidden');
     } else {
       hint.classList.add('hidden');
@@ -485,15 +575,36 @@ function startApp() {
   document.getElementById('add-hospital-btn').addEventListener('click', () => {
     setPlacementMode(placementMode === 'hospital' ? null : 'hospital');
   });
+  document.getElementById('add-exception-btn').addEventListener('click', () => {
+    setPlacementMode(placementMode === 'exception' ? null : 'exception');
+  });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && placementMode) setPlacementMode(null);
   });
 
-  map.on('click', (event) => {
-    if (!placementMode) return;
-    const type = placementMode;
-    const { lat, lng } = event.latlng;
-    const html = `
+  function exceptionFormHtml(lat, lng) {
+    const zoneOptions = latestZones.map((z) => `<option value="${escapeAttr(z.zone)}">${escapeHtml(z.zone)}</option>`).join('');
+    return `
+      <form id="exception-form" class="safe-point-form">
+        <label>🏨 Building / location name
+          <input type="text" id="exception-label" required maxlength="60" placeholder="e.g. Lakeview Hotel" />
+        </label>
+        <label>Zone
+          <select id="exception-zone" required>${zoneOptions}</select>
+        </label>
+        <label>Radius (metres)
+          <input type="number" id="exception-radius" min="10" max="500" value="60" />
+        </label>
+        <div class="safe-point-form-coords">${lat.toFixed(5)}, ${lng.toFixed(5)}</div>
+        <div class="safe-point-form-actions">
+          <button type="button" id="safe-point-cancel">Cancel</button>
+          <button type="submit">Save</button>
+        </div>
+      </form>`;
+  }
+
+  function safePointFormHtml(type, lat, lng) {
+    return `
       <form id="safe-point-form" class="safe-point-form">
         <label>${SAFE_POINT_ICONS[type]} ${SAFE_POINT_LABEL[type]} name
           <input type="text" id="safe-point-name" required maxlength="60" />
@@ -505,9 +616,47 @@ function startApp() {
           <button type="submit">Save</button>
         </div>
       </form>`;
+  }
+
+  map.on('click', (event) => {
+    if (!placementMode) return;
+    const type = placementMode;
+    const { lat, lng } = event.latlng;
+
+    if (type === 'exception') {
+      if (!latestZones.length) {
+        alert('Declare a risk zone first — a building exception belongs to one.');
+        setPlacementMode(null);
+        return;
+      }
+      L.popup({ closeOnClick: false, autoClose: true, className: 'safe-point-popup' })
+        .setLatLng(event.latlng)
+        .setContent(exceptionFormHtml(lat, lng))
+        .openOn(map);
+
+      document.getElementById('safe-point-cancel').addEventListener('click', () => map.closePopup());
+      document.getElementById('exception-form').addEventListener('submit', async (submitEvent) => {
+        submitEvent.preventDefault();
+        const label = document.getElementById('exception-label').value.trim();
+        const zone = document.getElementById('exception-zone').value;
+        const radiusM = Number(document.getElementById('exception-radius').value) || 60;
+        if (!label || !zone) return;
+        try {
+          await addZoneException({ zone, label, lat, lng, radiusM });
+          map.closePopup();
+          setPlacementMode(null);
+          await loadAndRenderZoneExceptions();
+        } catch (err) {
+          console.error(err);
+          alert('Could not save — check the console.');
+        }
+      });
+      return;
+    }
+
     L.popup({ closeOnClick: false, autoClose: true, className: 'safe-point-popup' })
       .setLatLng(event.latlng)
-      .setContent(html)
+      .setContent(safePointFormHtml(type, lat, lng))
       .openOn(map);
 
     const form = document.getElementById('safe-point-form');
@@ -531,13 +680,27 @@ function startApp() {
   });
 
   map.on('popupopen', (event) => {
-    const btn = event.popup.getElement()?.querySelector('.safe-point-delete');
-    if (btn) {
-      btn.addEventListener('click', async () => {
-        btn.disabled = true;
+    const el = event.popup.getElement();
+    const safePointBtn = el?.querySelector('.safe-point-delete');
+    if (safePointBtn) {
+      safePointBtn.addEventListener('click', async () => {
+        safePointBtn.disabled = true;
         try {
-          await deleteSafePoint(btn.dataset.id);
+          await deleteSafePoint(safePointBtn.dataset.id);
           await loadAndRenderSafePoints();
+        } catch (err) {
+          console.error(err);
+          alert('Could not remove — check the console.');
+        }
+      });
+    }
+    const exceptionBtn = el?.querySelector('.exception-delete');
+    if (exceptionBtn) {
+      exceptionBtn.addEventListener('click', async () => {
+        exceptionBtn.disabled = true;
+        try {
+          await deleteZoneException(exceptionBtn.dataset.id);
+          await loadAndRenderZoneExceptions();
         } catch (err) {
           console.error(err);
           alert('Could not remove — check the console.');
@@ -563,9 +726,10 @@ function startApp() {
   let incidentsFetchSeq = 0;
   async function loadAndRenderIncidents() {
     const seq = ++incidentsFetchSeq;
-    const incidents = await fetchIncidents();
+    const [incidents, checkins] = await Promise.all([fetchIncidents(), fetchIncidentCheckins()]);
     if (seq !== incidentsFetchSeq) return; // a newer fetch has since started — ours is stale
     latestIncidents = incidents;
+    latestCheckins = checkins;
     renderSidebar(latestIncidents);
     renderMap(latestIncidents, latestSafePoints);
   }
@@ -573,9 +737,12 @@ function startApp() {
   loadAndRenderIncidents();
   loadAndRenderSafePoints();
   loadAndRenderRiskZones();
+  loadAndRenderZoneExceptions();
 
   activeChannels.push(subscribeIncidents(() => loadAndRenderIncidents()));
+  activeChannels.push(subscribeIncidentCheckins(() => loadAndRenderIncidents()));
   activeChannels.push(subscribeSafePoints(() => loadAndRenderSafePoints()));
   activeChannels.push(subscribeRiskZones(() => loadAndRenderRiskZones()));
+  activeChannels.push(subscribeZoneExceptions(() => loadAndRenderZoneExceptions()));
   activePollId = startBackgroundPolling(() => loadAndRenderIncidents());
 }
