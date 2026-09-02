@@ -37,6 +37,21 @@
 --   4. Status drift when a cancel packet is lost in the mesh
 --   5. No auto-escalation for unacknowledged alerts
 --   6. No undo path after an accidental resolve
+--
+-- 2026-09-02 post-launch audit added three more (see inline "LOOPHOLE FIX
+-- (2026-09-02, ...)" comments), applied live against the running
+-- instance and folded in here:
+--   7. False positives WITHIN an armed zone (charging-phone exclusion +
+--      night duration/confidence tiering) — zone-arming (#1) only ever
+--      filtered out zones that AREN'T flooding; it did nothing once a
+--      zone genuinely is, e.g. a hotel full of sleeping guests inside a
+--      real, active flood zone at night.
+--   8. Duplicate-cluster storm — one real, ongoing cluster was minting a
+--      brand-new incident row every 5 minutes instead of updating one
+--      (confirmed live: 142 accumulated duplicate rows from 24h of demo
+--      polling before this fix).
+--   9. Privacy — officers had blanket, unaudited read access to every
+--      phone's raw live location via fl_devices, unused by any built UI.
 
 create extension if not exists pgcrypto;
 create extension if not exists "uuid-ossp"; -- uuid_generate_v5/uuid_ns_url, used for deterministic cluster ids
@@ -66,6 +81,11 @@ create table fl_devices (
   lng double precision not null,
   accuracy_m real not null default 15,
   battery_pct smallint,
+  -- LOOPHOLE FIX (2026-09-02, false-positive): is this phone actively
+  -- charging right now? A charging phone left on a table is a weak signal
+  -- for "victim" and was previously indistinguishable from a dropped one
+  -- — see fl_stalled_devices below.
+  is_charging boolean not null default false,
   push_token text,
   platform text check (platform in ('ios', 'android')),
   last_touch_at timestamptz not null default now(),
@@ -423,25 +443,55 @@ as $$
   ));
 $$;
 
-create or replace function fl_stalled_devices(p_zone text)
+-- LOOPHOLE FIX (2026-09-02, false-positive): p_min_still_minutes is now
+-- caller-supplied (was hardcoded to 20) so fl_detect_stillness_clusters
+-- below can require longer stillness overnight, and charging devices are
+-- excluded outright — a phone on a charger, away from its owner, is a
+-- weak signal for "victim" and was previously indistinguishable from a
+-- dropped one. Neither of these fully solves the "hotel full of sleeping
+-- guests inside a genuinely armed flood zone" case (zone-arming only ever
+-- filtered out zones that AREN'T flooding — it does nothing once a zone
+-- genuinely is), but between the two this meaningfully narrows it.
+create or replace function fl_stalled_devices(p_zone text, p_min_still_minutes int default 20)
 returns table (id uuid, lat double precision, lng double precision)
 language sql stable
 as $$
   select d.id, d.lat, d.lng
   from fl_devices d
   where d.zone = p_zone
-    and d.last_touch_at < now() - interval '20 minutes'
-    and d.last_motion_at < now() - interval '20 minutes';
+    and d.last_touch_at < now() - (p_min_still_minutes || ' minutes')::interval
+    and d.last_motion_at < now() - (p_min_still_minutes || ' minutes')::interval
+    and coalesce(d.is_charging, false) = false;
 $$;
 
 -- LOOPHOLE FIX #1: server-side (not per-client) stillness cluster
 -- detection. Safe to call redundantly — no pg_cron on this shared
--- instance, so every dashboard/app polls this on an interval instead;
--- the deterministic id + on-conflict-do-nothing below means N callers
--- racing on the same real-world cluster still produce exactly one row.
+-- instance, so every dashboard/app polls this on an interval instead.
 -- Zone gating against fl_risk_zones is what kills the office/library/
 -- dorm false-positive case: a cluster forming in a zone that was never
 -- declared at-risk is never inserted at all.
+--
+-- LOOPHOLE FIX (2026-09-02, night tiering): between 23:00-06:00 IST,
+-- required stillness rises from 20 to 45 minutes, and a cluster only
+-- counts as high-confidence if it clears the zone's normal device floor
+-- by 2 extra corroborating devices — including overriding the old
+-- "severe zones are always high-confidence" shortcut, which would
+-- otherwise blow straight through this mitigation.
+--
+-- LOOPHOLE FIX (2026-09-02, duplicate-cluster storm): the previous
+-- version derived each cluster's id from a 5-minute time bucket
+-- (uuid_generate_v5(zone|bucket|seed)), so one real, ongoing, unresolved
+-- cluster minted a BRAND-NEW incident row every 5 minutes instead of
+-- being tracked as one incident — confirmed live: 24h of continuous
+-- polling against the seeded demo zones had accumulated 142 duplicate
+-- 'new' rows across three zones before this fix. Now: if an OPEN
+-- (new/acknowledged/dispatched) cluster incident already exists for this
+-- zone sharing any member device, that row is refreshed in place (member
+-- list, centroid, confidence) instead of a new row being inserted. A
+-- fresh incident is only raised once the prior one is resolved/cancelled
+-- and the group re-forms afterward. This also fixes auto-escalation
+-- (loophole fix #5), which was previously defeated by the escalation
+-- clock resetting every time a "new" duplicate row appeared.
 create or replace function fl_detect_stillness_clusters()
 returns setof fl_incidents
 language plpgsql
@@ -450,12 +500,19 @@ set search_path = public
 as $$
 declare
   v_zone record;
-  v_bucket timestamptz := to_timestamp(floor(extract(epoch from now()) / 300) * 300);
-  -- 5-minute time bucket so a cluster's deterministic id is stable
-  -- across repeated polls of the same ongoing cluster, but a fresh one
-  -- starts if the same devices later re-form after resolving.
+  v_group record;
   v_min_devices int;
+  v_is_night boolean;
+  v_min_still_minutes int;
+  v_night_bonus int;
+  v_confidence text;
+  v_existing_id uuid;
 begin
+  v_is_night := extract(hour from (now() at time zone 'Asia/Kolkata')) >= 23
+             or extract(hour from (now() at time zone 'Asia/Kolkata')) < 6;
+  v_min_still_minutes := case when v_is_night then 45 else 20 end;
+  v_night_bonus := case when v_is_night then 2 else 0 end;
+
   for v_zone in select * from fl_risk_zones where active loop
     v_min_devices := case v_zone.severity
       when 'severe' then 3
@@ -463,14 +520,7 @@ begin
       else 5 -- 'watch'
     end;
 
-    insert into fl_incidents (id, source, lat, lng, zone, member_device_ids, confidence)
-    select
-      extensions.uuid_generate_v5(extensions.uuid_ns_url(), v_zone.zone || '|' || v_bucket::text || '|' || g.seed_id::text),
-      'cluster', g.centroid_lat, g.centroid_lng, v_zone.zone, g.member_ids,
-      case when g.member_count > v_min_devices then 'high'
-           when v_zone.severity = 'severe' then 'high'
-           else 'low' end
-    from (
+    for v_group in
       -- greedy proximity grouping: for each stalled device ("seed"),
       -- gather every stalled device (including itself) within 150m.
       select
@@ -479,20 +529,49 @@ begin
         count(distinct s2.id) as member_count,
         avg(s2.lat) as centroid_lat,
         avg(s2.lng) as centroid_lng
-      from fl_stalled_devices(v_zone.zone) s1
-      join fl_stalled_devices(v_zone.zone) s2
+      from fl_stalled_devices(v_zone.zone, v_min_still_minutes) s1
+      join fl_stalled_devices(v_zone.zone, v_min_still_minutes) s2
         on fl_haversine_m(s1.lat, s1.lng, s2.lat, s2.lng) <= 150
       group by s1.id
       having count(distinct s2.id) >= v_min_devices
-    ) g
-    where g.seed_id = (select m from unnest(g.member_ids) as m order by m limit 1)
-    -- ^ one canonical row per connected neighborhood — without this,
-    -- every member device would independently seed its own overlapping
-    -- "cluster" for what is really a single real-world group.
-    on conflict (id) do nothing;
+    loop
+      -- one canonical row per connected neighborhood — without this,
+      -- every member device would independently seed its own overlapping
+      -- "cluster" for what is really a single real-world group.
+      if v_group.seed_id <> (select m from unnest(v_group.member_ids) as m order by m limit 1) then
+        continue;
+      end if;
+
+      v_confidence := case
+        when v_is_night and v_group.member_count < v_min_devices + v_night_bonus then 'low'
+        when v_group.member_count > v_min_devices then 'high'
+        when v_zone.severity = 'severe' then 'high'
+        else 'low'
+      end;
+
+      select id into v_existing_id
+      from fl_incidents
+      where source = 'cluster'
+        and zone = v_zone.zone
+        and status in ('new', 'acknowledged', 'dispatched')
+        and member_device_ids && v_group.member_ids
+      limit 1;
+
+      if v_existing_id is not null then
+        update fl_incidents
+          set member_device_ids = v_group.member_ids,
+              lat = v_group.centroid_lat,
+              lng = v_group.centroid_lng,
+              confidence = v_confidence
+          where id = v_existing_id;
+      else
+        insert into fl_incidents (source, lat, lng, zone, member_device_ids, confidence)
+        values ('cluster', v_group.centroid_lat, v_group.centroid_lng, v_zone.zone, v_group.member_ids, v_confidence);
+      end if;
+    end loop;
   end loop;
 
-  return query select * from fl_incidents where source = 'cluster' and reported_at > now() - interval '10 minutes';
+  return query select * from fl_incidents where source = 'cluster' and status in ('new', 'acknowledged', 'dispatched');
 end;
 $$;
 
@@ -563,12 +642,20 @@ create policy "fl_profiles: self insert" on fl_profiles
 create policy "fl_profiles: self update" on fl_profiles
   for update using (id = auth.uid());
 
--- fl_devices: a phone (anon auth session) manages only its own row;
--- officers can read every row.
+-- fl_devices: a phone (anon auth session) manages only its own row.
+--
+-- LOOPHOLE FIX (2026-09-02, privacy): officers no longer get blanket read
+-- access to raw device telemetry (the "officers read all" policy that
+-- used to sit here). Verified before removing it that no built UI
+-- (dashboard, police-app) ever queried fl_devices directly — both only
+-- ever consume fl_incidents / the cluster RPC — so this closes the "any
+-- valid officer JWT can pull every phone's live location via a raw REST
+-- call, unaudited, any time, whether or not there's an active emergency"
+-- hole with zero functional impact on what's built. It also narrows
+-- fl_incidents.member_device_ids from a fully joinable identity+location
+-- record back to an opaque id list for anyone without direct DB access.
 create policy "fl_devices: owner manage" on fl_devices
   for all using (owner_id = auth.uid()) with check (owner_id = auth.uid());
-create policy "fl_devices: officers read all" on fl_devices
-  for select using (exists (select 1 from fl_profiles p where p.id = auth.uid()));
 
 -- fl_risk_zones: public read (victim/bystander apps and dashboard all
 -- need to know which zones are active); only officers write.

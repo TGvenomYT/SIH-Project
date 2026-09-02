@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:battery_plus/battery_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 
@@ -25,6 +26,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   StreamSubscription<AccelerometerEvent>? _accelSub;
   DateTime _lastMotionAt = DateTime.now();
   Timer? _telemetryTimer;
+  final Battery _battery = Battery();
+  // PRIVACY FIX (2026-09-02): full-precision, 60s GPS uploads only happen
+  // while this device's own zone is a declared flood risk — see
+  // _refreshZoneActive(). Layer-1 clustering never even runs for an
+  // inactive zone server-side (fl_risk_zones gating), so continuous
+  // precise tracking outside that window served no detection purpose,
+  // only privacy cost.
+  bool _zoneActive = false;
+  int _telemetryTick = 0;
 
   @override
   void initState() {
@@ -61,8 +71,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
     });
 
+    await _refreshZoneActive();
+
     _telemetryTimer = Timer.periodic(const Duration(seconds: 60), (_) async {
       if (_deviceId == null) return;
+      _telemetryTick++;
+      // Re-check whether this zone is a declared flood risk every ~5
+      // minutes (not every tick) rather than once at launch, so the
+      // switch flips promptly if an authority arms/disarms mid-session.
+      if (_telemetryTick % 5 == 0) await _refreshZoneActive();
+
+      final charging = await _isCharging();
+
+      if (!_zoneActive) {
+        // PRIVACY FIX: no active flood risk in this zone, so no precise
+        // GPS fetch/upload this tick — just a touch bump so the device
+        // row doesn't look abandoned. See field doc comment above.
+        widget.supabaseService.touchDevice(
+          _deviceId!,
+          motionAt: _lastMotionAt,
+          isCharging: charging,
+        );
+        return;
+      }
+
       // Refresh position too, not just the touch/motion timestamps — see
       // touchDevice()'s doc comment for why a stale position undermines
       // Layer-1 clustering.
@@ -72,8 +104,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         motionAt: _lastMotionAt,
         lat: fix?.lat,
         lng: fix?.lng,
+        isCharging: charging,
       );
     });
+  }
+
+  Future<void> _refreshZoneActive() async {
+    try {
+      final zones = await widget.supabaseService.fetchRiskZones();
+      _zoneActive = zones.any((z) => z.zone == widget.zone && z.active);
+    } catch (_) {
+      // Fail safe on a transient network error: keep whatever state was
+      // already known rather than silently going fully passive.
+    }
+  }
+
+  Future<bool> _isCharging() async {
+    try {
+      final state = await _battery.batteryState;
+      return state == BatteryState.charging || state == BatteryState.full;
+    } catch (_) {
+      return false;
+    }
   }
 
   @override

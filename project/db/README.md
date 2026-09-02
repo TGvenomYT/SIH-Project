@@ -62,3 +62,58 @@ reopen restores prior status) — all passed. Test script pattern: wrap in
 
 Leaves the POC's `devices`/`safe_points` tables completely untouched — the
 demo keeps working unaffected.
+
+## 2026-09-02 migration — post-launch loophole audit
+
+Three more fixes applied live (see the "LOOPHOLE FIX (2026-09-02, ...)"
+comments in `schema.sql` for full reasoning), on top of the original six:
+
+1. **False positives within an armed zone** — zone-arming only ever
+   filtered out zones that *aren't* flooding; it did nothing once a zone
+   genuinely is (e.g. a hotel full of sleeping guests inside a real,
+   active flood zone at night). Added `fl_devices.is_charging` (excluded
+   from stillness clustering — a charging phone away from its owner is a
+   weak "victim" signal) and night-mode tiering in
+   `fl_detect_stillness_clusters` (23:00–06:00 IST: stillness duration
+   requirement rises from 20 to 45 minutes, and high-confidence requires 2
+   extra corroborating devices beyond the normal zone floor, overriding
+   the old "severe zones are always high-confidence" shortcut). This
+   narrows the false-positive rate, it does not eliminate it — a large
+   enough building still clears any device-count floor. Verified live
+   (rolled back): a 4-device stalled group with 1 charging device
+   correctly clustered as 3 members, not 4.
+2. **Duplicate-cluster storm** — the old id derivation
+   (`zone|5-min-bucket|seed`) meant one real, ongoing, unresolved cluster
+   minted a brand-new incident row every 5 minutes instead of being
+   tracked as one. **Confirmed live before the fix**: 142 accumulated
+   duplicate `'new'`-status cluster rows across Zones A/B/C from ~24h of
+   demo polling (the seeded devices have been stalled since 2026-08-31).
+   Fixed: an open (new/acknowledged/dispatched) cluster incident sharing
+   any member device is now updated in place instead of duplicated; a
+   fresh incident only starts once the prior one resolves/cancels and the
+   group re-forms. Verified live (rolled back): second poll of an
+   unchanged group left the row count at 1, not 2. Also fixes
+   auto-escalation (loophole fix #5), previously defeated by the
+   escalation clock resetting on every duplicate row.
+   **Not yet cleaned up**: the 142 pre-existing duplicate rows from before
+   this fix are still sitting in the live table (Zone A: 40, Zone B: 51,
+   Zone C: 51, all `status = 'new'`) — the one real `dispatched` row in
+   Zone B and one `resolved` row in Zone A are genuine workflow history
+   and were deliberately left alone. Deleting the 142 duplicates needs an
+   explicit go-ahead (it's a bulk delete on the shared live DB) — see
+   `flatline-mesh-production-build` project memory for status.
+3. **Privacy — unrestricted officer read access to `fl_devices`** —
+   dropped the `"fl_devices: officers read all"` policy. Verified before
+   removing it that no built UI (dashboard, police-app) ever queries
+   `fl_devices` directly (both only consume `fl_incidents` / the cluster
+   RPC), so this closes the "any valid officer JWT can pull every phone's
+   live location via a raw REST call, unaudited, any time" hole with zero
+   functional impact on what's built.
+
+**Not fixed (deferred by explicit choice)**: building-level exceptions
+inside an armed zone (e.g. flagging a specific hotel to exclude/raise
+threshold) — bigger scope, would need new authority-facing UI similar to
+`fl_safe_points`; descoped given the 2026-09-05 deadline.
+
+Applied via the same `scp` + `ssh myserver` + `docker exec supabase-db
+psql` pattern as above, wrapped in `begin; ... commit;`.

@@ -52,10 +52,20 @@ record.
 - **Passive Layer-1 telemetry** (`lib/screens/home_screen.dart`): upserts
   one `fl_devices` row per install; `last_touch_at` bumps on app
   foreground/interaction, `last_motion_at` bumps from a lightweight
-  accelerometer-magnitude threshold (`sensors_plus`), both uploaded on a
-  60s interval so an idle-but-open app doesn't spam the DB. `zone` is set
-  once at first launch via a picker over the 3 seeded wards (a real
-  product would geofence this — see `lib/screens/zone_picker_screen.dart`).
+  accelerometer-magnitude threshold (`sensors_plus`), both checked every
+  60s so an idle-but-open app doesn't spam the DB. `zone` is set once at
+  first launch via a picker over the 3 seeded wards (a real product would
+  geofence this — see `lib/screens/zone_picker_screen.dart`).
+  **2026-09-02 privacy fix**: precise GPS is only fetched/uploaded on that
+  60s tick while the phone's own zone is currently a declared flood risk
+  (`_refreshZoneActive()`, checked every ~5 min) — outside that window
+  only a location-free touch bump is sent. Layer-1 clustering never ran
+  for an inactive zone server-side anyway, so continuous precise tracking
+  the rest of the time served no detection purpose, only privacy cost.
+  **2026-09-02 false-positive fix**: also reports charging state
+  (`battery_plus`) on every tick — a charging phone is now excluded from
+  stillness clustering server-side (see `project/db/README.md`), since a
+  phone left on a charger away from its owner is a weak "victim" signal.
 - **Minimap** (`lib/screens/map_tab.dart`): live/fallback position (labels
   GPS-quality vs. coarse network fixes honestly, matching the POC's
   no-fake-precision principle) + nearby `fl_safe_points` with distances +
@@ -253,11 +263,48 @@ the app):
 All four verified: `flutter analyze` clean, `flutter test` passes,
 `flutter build apk --debug` still succeeds after the changes.
 
+## 2026-09-02 loophole audit (false-positive + privacy)
+
+Three fixes from a follow-up audit (see `project/db/README.md` for the DB
+side): battery/charging exclusion + night duration tiering for Layer-1
+false positives, and zone-gated telemetry for privacy — both described
+above under "What's built." `flutter analyze`: clean except the same
+pre-existing `anonKey` info notice (unchanged). `flutter build apk
+--debug`: succeeds. `flutter test`: **found failing on this pass, but
+confirmed via `git stash` to be pre-existing** — it fails identically on
+the unmodified code, unrelated to these changes (the zone-picker test
+doesn't touch anything that was edited). Likely Flutter/Dart tooling
+version drift since the last verified pass on 2026-08-31; not
+investigated further as out of scope for this fix.
+
+**Final on-device E2E pass (2026-09-02, same day, real emulator)**: real
+`safesphere_test` emulator, rebuilt debug APK, real `adb` taps/swipes and
+DB cross-checks. Privacy gate (telemetry stops sending precise position
+when the zone is deactivated, resumes when reactivated) verified
+correctly in both directions. SOS send, cancel-during-arming, and
+bystander report all re-verified working correctly post-change (no
+regression from touching shared `home_screen.dart`/
+`supabase_service.dart` code). **Charging exclusion could not be fully
+verified on this environment** — `dumpsys battery set` faked the OS-level
+sticky broadcast state (confirmed via `adb shell dumpsys battery`) but
+`battery_plus`'s Android implementation reads a HAL-level property on API
+26+ that emulators are known not to update this way; no exception was
+thrown and the wiring is confirmed correct by source inspection, but this
+needs real hardware to close the loop — same category of gap as the
+mesh transport's "not yet verified on real two-phone hardware" caveat
+above. See `CHANGELOG.md` for full detail.
+
 ## Known gaps / simplifications
 
 - No SMS (Exotel) transport — still fully deferred, no code exists.
 - Mesh transport (see above) covers report only, not cancel; no
   encryption; not yet verified on real two-phone hardware.
-- Zone assignment is a manual first-launch picker, not geofencing.
+- Zone assignment is a manual first-launch picker, not geofencing —
+  compounds the false-positive problem above, since a zone can't be armed
+  more precisely than "the whole ward." Deferred (see `project/db/README.md`'s
+  "not fixed" note).
 - App icon/launcher assets are still Flutter's default — no SafeSphere
   branding assets yet, just the in-app `android:label` and UI text.
+- **`flutter test` currently fails** (pre-existing, see above) — the
+  `widget_test.dart` zone-picker test hits a `!timersPending` assertion
+  unrelated to any app-logic change. Worth a fresh look before the demo.

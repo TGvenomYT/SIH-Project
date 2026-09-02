@@ -62,7 +62,13 @@ class SupabaseService {
     return deviceId;
   }
 
-  Future<void> touchDevice(String deviceId, {DateTime? motionAt, double? lat, double? lng}) async {
+  Future<void> touchDevice(
+    String deviceId, {
+    DateTime? motionAt,
+    double? lat,
+    double? lng,
+    bool? isCharging,
+  }) async {
     final nowIso = DateTime.now().toUtc().toIso8601String();
     await client.from('fl_devices').update({
       'last_touch_at': nowIso,
@@ -73,6 +79,10 @@ class SupabaseService {
       // the very data the false-positive/clustering fix depends on.
       if (lat != null) 'lat': lat,
       if (lng != null) 'lng': lng,
+      // LOOPHOLE FIX (2026-09-02): a charging phone is excluded from
+      // stillness clustering server-side (fl_stalled_devices) — a phone
+      // left on a charger, away from its owner, is a weak "victim" signal.
+      if (isCharging != null) 'is_charging': isCharging,
     }).eq('id', deviceId);
   }
 
