@@ -11,6 +11,11 @@ jobs:
   deploy:
     runs-on: self-hosted
     steps:
+      - name: Reclaim ownership of workspace from prior root-owned build output
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/work" alpine \
+            chown -R "$(id -u):$(id -g)" /work || true
+
       - uses: actions/checkout@v4
 
       - name: Write dashboard .env
