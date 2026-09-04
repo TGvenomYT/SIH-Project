@@ -1,0 +1,58 @@
+name: Deploy website
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'project/website/**'
+  workflow_dispatch: {}
+
+jobs:
+  deploy:
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write dashboard .env
+        run: |
+          cat > project/website/dashboard/.env <<'EOF'
+          VITE_SUPABASE_URL=https://safesphere.me
+          VITE_SUPABASE_ANON_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyAgCiAgICAicm9sZSI6ICJhbm9uIiwKICAgICJpc3MiOiAic3VwYWJhc2UtZGVtbyIsCiAgICAiaWF0IjogMTY0MTc2OTIwMCwKICAgICJleHAiOiAxNzk5NTM1NjAwCn0.dc_X5iR_VP_qT0zsiyj_I_OZ2T9FtRU2BBNWN8Bu4GE
+          EOF
+
+      - name: Build dashboard
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE/project/website/dashboard:/app" -w /app node:20 \
+            sh -c "npm install --silent && npm run build"
+
+      - name: Copy dashboard build into landing-page/public/dashboard
+        run: |
+          rm -rf project/website/landing-page/public/dashboard
+          mkdir -p project/website/landing-page/public/dashboard
+          cp -r project/website/dashboard/dist/* project/website/landing-page/public/dashboard/
+
+      - name: Build landing-page
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE/project/website/landing-page:/app" -w /app node:20 \
+            sh -c "npm install --silent && npm run build"
+
+      - name: Bundle APK downloads and fix container-root ownership
+        run: |
+          mkdir -p project/website/landing-page/dist/downloads
+          cp ~/safesphere-downloads/safesphere-victim.apk ~/safesphere-downloads/safesphere-police.apk \
+            project/website/landing-page/dist/downloads/
+          docker run --rm -v "$GITHUB_WORKSPACE/project/website/landing-page/dist:/dist" alpine \
+            chown -R "$(id -u):$(id -g)" /dist
+
+      - name: Deploy - sync build output to the live-served path
+        run: |
+          rsync -a --delete project/website/landing-page/dist/ ~/SIH-Project/project/website/landing-page/dist/
+
+      - name: Smoke test
+        run: |
+          sleep 2
+          curl -sf http://localhost:8092/ -o /dev/null
+          curl -sf http://localhost:8092/dashboard/index.html -o /dev/null
+          curl -sf https://safesphere.me/ -o /dev/null
+          curl -sf https://safesphere.me/dashboard/index.html -o /dev/null
+          echo "Deploy verified OK"
