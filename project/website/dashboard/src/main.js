@@ -235,7 +235,11 @@ onAuthStateChange(handleSession);
 // ─────────────────────────────────────────────────────────────────────────
 
 function startApp() {
-  const map = L.map('map', { zoomControl: true }).setView([20.5937, 78.9629], 5);
+  // minZoom 4 keeps the view at India-scale or tighter no matter what.
+  // Without it, a single bad incident coordinate (an emulator's default
+  // Mountain View fix, say) drags fitBounds() below into framing half the
+  // globe, and the dashboard opens on a world map.
+  const map = L.map('map', { zoomControl: true, minZoom: 4 }).setView([20.5937, 78.9629], 5);
   activeMap = map;
 
   // #map is sized by its flex parent, not a fixed size, so Leaflet's
@@ -348,7 +352,9 @@ function startApp() {
     }
 
     if (!mapFitted && withCoords.length) {
-      map.fitBounds(L.latLngBounds(withCoords.map((i) => [i.lat, i.lng])).pad(0.2));
+      // maxZoom stops a single tight cluster from slamming the view to
+      // street level and losing all regional context.
+      map.fitBounds(L.latLngBounds(withCoords.map((i) => [i.lat, i.lng])).pad(0.2), { maxZoom: 11 });
       mapFitted = true;
     }
   }
