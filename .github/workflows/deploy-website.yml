@@ -22,8 +22,10 @@ jobs:
 
       - name: Build dashboard
         run: |
-          docker run --rm -v "$GITHUB_WORKSPACE/project/website/dashboard:/app" -w /app node:20 \
-            sh -c "npm install --silent && npm run build"
+          docker run --rm -v "$GITHUB_WORKSPACE/project/website/dashboard:/app" -w /app \
+            -e NPM_CONFIG_FETCH_RETRIES=5 -e NPM_CONFIG_FETCH_RETRY_MINTIMEOUT=5000 \
+            -e NPM_CONFIG_FETCH_TIMEOUT=120000 node:20 \
+            sh -c "for i in 1 2 3; do npm install --silent && break; echo 'npm install failed, retrying...'; sleep 5; done && npm run build"
 
       - name: Copy dashboard build into landing-page/public/dashboard
         run: |
@@ -33,8 +35,10 @@ jobs:
 
       - name: Build landing-page
         run: |
-          docker run --rm -v "$GITHUB_WORKSPACE/project/website/landing-page:/app" -w /app node:20 \
-            sh -c "npm install --silent && npm run build"
+          docker run --rm -v "$GITHUB_WORKSPACE/project/website/landing-page:/app" -w /app \
+            -e NPM_CONFIG_FETCH_RETRIES=5 -e NPM_CONFIG_FETCH_RETRY_MINTIMEOUT=5000 \
+            -e NPM_CONFIG_FETCH_TIMEOUT=120000 node:20 \
+            sh -c "for i in 1 2 3; do npm install --silent && break; echo 'npm install failed, retrying...'; sleep 5; done && npm run build"
 
       - name: Bundle APK downloads and fix container-root ownership
         run: |
