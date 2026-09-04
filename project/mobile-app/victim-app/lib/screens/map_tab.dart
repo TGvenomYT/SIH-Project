@@ -66,7 +66,7 @@ class _MapTabState extends State<MapTab> {
   Widget build(BuildContext context) {
     if (_loading) return const Center(child: CircularProgressIndicator());
 
-    final center = _fix != null ? LatLng(_fix!.lat, _fix!.lng) : const LatLng(13.02, 80.22);
+    final center = _fix != null ? LatLng(_fix!.lat, _fix!.lng) : const LatLng(20.5937, 78.9629);
     final sorted = [..._safePoints]
       ..sort((a, b) {
         if (_fix == null) return 0;
@@ -98,7 +98,7 @@ class _MapTabState extends State<MapTab> {
         Expanded(
           flex: 3,
           child: FlutterMap(
-            options: MapOptions(initialCenter: center, initialZoom: 14),
+            options: MapOptions(initialCenter: center, initialZoom: _fix != null ? 14 : 5),
             children: [
               TileLayer(
                 urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',

@@ -65,6 +65,7 @@ class _HomeScreenState extends State<HomeScreen> {
       final safePoints = await _svc.fetchSafePoints();
       final zones = await _svc.fetchRiskZones();
       if (!mounted) return;
+      _notifyIncidentChanges(_incidents, incidents);
       setState(() {
         _incidents = incidents;
         _safePoints = safePoints;
@@ -79,6 +80,65 @@ class _HomeScreenState extends State<HomeScreen> {
         _error = e.toString();
       });
     }
+  }
+
+  /// Diffs against the previous fetch — this runs from the realtime
+  /// subscription, the 25s poll, and pull-to-refresh alike, so a full-list
+  /// comparison is the only signal that works across all three. Only
+  /// toasts a brand-new active incident or a further escalation; skips the
+  /// first call after login (`previous` empty) so existing incidents don't
+  /// all toast at once, and skips ordinary status changes since those are
+  /// the officer's own actions, not new information. Addresses the known
+  /// gap where a realtime-triggered rebuild could silently reset the
+  /// officer's tab with no visible cue (see this screen's own history).
+  void _notifyIncidentChanges(List<Incident> previous, List<Incident> next) {
+    if (previous.isEmpty) return;
+    final prevById = {for (final i in previous) i.id: i};
+    for (final inc in next) {
+      final before = prevById[inc.id];
+      final zone = (inc.zone?.isNotEmpty ?? false) ? inc.zone! : 'unknown zone';
+      if (before == null) {
+        if (!inc.isActive) continue;
+        switch (inc.source) {
+          case 'cluster':
+            _showIncidentToast('New distress cluster in $zone', AppColors.cluster);
+            break;
+          case 'sos':
+            _showIncidentToast('New SOS in $zone', AppColors.sos);
+            break;
+          default:
+            _showIncidentToast('New bystander report in $zone', AppColors.bystander);
+        }
+      } else if (inc.escalationLevel > before.escalationLevel) {
+        _showIncidentToast('Escalated ×${inc.escalationLevel} in $zone', AppColors.beacon);
+      }
+    }
+  }
+
+  void _showIncidentToast(String message, Color dotColor) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: AppColors.panel,
+        duration: const Duration(seconds: 5),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+          side: const BorderSide(color: AppColors.panelBorder),
+        ),
+        content: Row(
+          children: [
+            Container(
+              width: 10,
+              height: 10,
+              decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 10),
+            Expanded(child: Text(message, style: const TextStyle(color: AppColors.ink))),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -194,7 +254,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ));
     }
     return FlutterMap(
-      options: const MapOptions(initialCenter: LatLng(13.02, 80.22), initialZoom: 11),
+      options: const MapOptions(initialCenter: LatLng(20.5937, 78.9629), initialZoom: 5),
       children: [
         TileLayer(
           urlTemplate: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',

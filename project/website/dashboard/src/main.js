@@ -43,6 +43,30 @@ const NEXT_ACTION = {
 };
 
 // ─────────────────────────────────────────────────────────────────────────
+// Toasts — surfaced for events an officer should notice even while looking
+// away (a new incident, an escalation), not for actions the officer just
+// took themselves (see notifyIncidentChanges below for what qualifies).
+// ─────────────────────────────────────────────────────────────────────────
+
+const toastStack = document.getElementById('toast-stack');
+const TOAST_DURATION_MS = 6000;
+
+function showToast(message, variant = 'default') {
+  const el = document.createElement('div');
+  el.className = `toast toast-${variant}`;
+  el.innerHTML =
+    `<span class="toast-dot"></span><span class="toast-body">${message}</span>` +
+    `<button type="button" class="toast-close" aria-label="Dismiss">&times;</button>`;
+  const dismiss = () => {
+    el.classList.add('toast-out');
+    setTimeout(() => el.remove(), 200);
+  };
+  el.querySelector('.toast-close').addEventListener('click', dismiss);
+  toastStack.appendChild(el);
+  setTimeout(dismiss, TOAST_DURATION_MS);
+}
+
+// ─────────────────────────────────────────────────────────────────────────
 // Auth gating
 // ─────────────────────────────────────────────────────────────────────────
 
@@ -211,7 +235,7 @@ onAuthStateChange(handleSession);
 // ─────────────────────────────────────────────────────────────────────────
 
 function startApp() {
-  const map = L.map('map', { zoomControl: true }).setView([13.02, 80.22], 11);
+  const map = L.map('map', { zoomControl: true }).setView([20.5937, 78.9629], 5);
   activeMap = map;
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     attribution: '&copy; OpenStreetMap contributors',
@@ -728,10 +752,36 @@ function startApp() {
     const seq = ++incidentsFetchSeq;
     const [incidents, checkins] = await Promise.all([fetchIncidents(), fetchIncidentCheckins()]);
     if (seq !== incidentsFetchSeq) return; // a newer fetch has since started — ours is stale
+    notifyIncidentChanges(latestIncidents, incidents);
     latestIncidents = incidents;
     latestCheckins = checkins;
     renderSidebar(latestIncidents);
     renderMap(latestIncidents, latestSafePoints);
+  }
+
+  // Diffs against the previous fetch (not the raw realtime payload — this
+  // runs from the ~25s poll and status-action refreshes too, so it has to
+  // work from a full-list comparison either way) and toasts only what an
+  // officer would actually want a nudge for: a brand-new active incident, or
+  // an existing one escalating further. Skips the very first call after
+  // login (previous === []) so the ~30 seeded/pre-existing rows don't all
+  // toast at once, and skips status transitions like acknowledge/dispatch/
+  // resolve since those are the officer's own actions, not new information.
+  function notifyIncidentChanges(previous, next) {
+    if (!previous.length) return;
+    const prevById = new Map(previous.map((i) => [i.id, i]));
+    for (const inc of next) {
+      const before = prevById.get(inc.id);
+      const zone = escapeHtml(inc.zone || 'unknown zone');
+      if (!before) {
+        if (inc.status === 'resolved' || inc.status === 'cancelled') continue;
+        if (inc.source === 'cluster') showToast(`New distress cluster in ${zone}`, 'cluster');
+        else if (inc.source === 'sos') showToast(`New SOS in ${zone}`, 'sos');
+        else showToast(`New bystander report in ${zone}`, 'bystander');
+      } else if (inc.escalation_level > before.escalation_level) {
+        showToast(`Escalated ×${inc.escalation_level} in ${zone}`, 'escalated');
+      }
+    }
   }
 
   loadAndRenderIncidents();

@@ -48,7 +48,7 @@ class SupabaseService {
         .from('fl_devices')
         .insert({
           'owner_id': uid,
-          'label': 'Victim app',
+          'label': 'Public app',
           'zone': zone,
           'lat': lat,
           'lng': lng,
