@@ -42,11 +42,14 @@ jobs:
 
       - name: Bundle APK downloads and fix container-root ownership
         run: |
-          mkdir -p project/website/landing-page/dist/downloads
-          cp ~/safesphere-downloads/safesphere-victim.apk ~/safesphere-downloads/safesphere-police.apk \
-            project/website/landing-page/dist/downloads/
-          docker run --rm -v "$GITHUB_WORKSPACE/project/website/landing-page/dist:/dist" alpine \
-            chown -R "$(id -u):$(id -g)" /dist
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE/project/website/landing-page/dist:/dist" \
+            -v ~/safesphere-downloads:/downloads:ro \
+            alpine sh -c "
+              mkdir -p /dist/downloads &&
+              cp /downloads/safesphere-victim.apk /downloads/safesphere-police.apk /dist/downloads/ &&
+              chown -R $(id -u):$(id -g) /dist
+            "
 
       - name: Deploy - sync build output to the live-served path
         run: |
