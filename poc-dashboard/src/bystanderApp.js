@@ -3,7 +3,7 @@ import { supabase } from './supabaseClient.js';
 const SEND_DELAY_MS = 1400;
 
 // Same fallback used by the victim app widget — Zone A's centroid.
-const FALLBACK = { lat: 13.085, lng: 80.2101 };
+const FALLBACK = { lat: 20.5937, lng: 78.9629 };
 
 const stages = {
   form: document.getElementById('bystander-stage-form'),

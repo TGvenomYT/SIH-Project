@@ -51,8 +51,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final fix = await LocationService().getCurrentFix();
     final id = await widget.supabaseService.ensureDeviceRow(
       zone: widget.zone,
-      lat: fix?.lat ?? 13.02,
-      lng: fix?.lng ?? 80.22,
+      lat: fix?.lat ?? 20.5937,
+      lng: fix?.lng ?? 78.9629,
     );
     if (!mounted) return;
     setState(() => _deviceId = id);

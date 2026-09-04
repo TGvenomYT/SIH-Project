@@ -120,8 +120,8 @@ class _SosTabState extends State<SosTab> with SingleTickerProviderStateMixin {
           .reportIncident(
             id: id,
             source: 'sos',
-            lat: fix?.lat ?? 13.02,
-            lng: fix?.lng ?? 80.22,
+            lat: fix?.lat ?? 20.5937,
+            lng: fix?.lng ?? 78.9629,
             accuracyM: fix?.accuracyM,
             zone: widget.zone,
             deviceId: widget.deviceId,

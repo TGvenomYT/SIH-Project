@@ -48,7 +48,7 @@ function bindStatusActions(containerId) {
   });
 }
 
-const map = L.map('map', { zoomControl: true }).setView([13.02, 80.22], 11);
+const map = L.map('map', { zoomControl: true }).setView([20.5937, 78.9629], 5);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
   attribution: '&copy; OpenStreetMap contributors',
   maxZoom: 19,

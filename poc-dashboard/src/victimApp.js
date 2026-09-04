@@ -7,7 +7,7 @@ const CANCEL_WINDOW_MS = 5000;
 const SEND_DELAY_MS = 1600; // so "relaying" reads as a real hop, not an instant fetch
 
 // Zone A's centroid — used only if the browser denies/lacks geolocation.
-const FALLBACK = { lat: 13.085, lng: 80.2101 };
+const FALLBACK = { lat: 20.5937, lng: 78.9629 };
 
 const toggleBtn = document.getElementById('victim-toggle');
 const toggleIcon = document.getElementById('victim-toggle-icon');
