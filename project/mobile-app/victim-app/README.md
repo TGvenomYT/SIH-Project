@@ -344,6 +344,31 @@ it at first launch; denying it silently falls back to in-app-dialog-only
 (still works whenever the app happens to be foregrounded, just no
 background alert).
 
+## Location-failure handling (2026-09-04, found by on-device E2E)
+
+`LocationService.getCurrentFix()` calls `Geolocator.getCurrentPosition()`
+with `timeLimit: 8s`. **That throws on timeout — it does not return null.**
+Two callers weren't guarding it:
+
+- **`sos_tab.dart`** — `await _fixFuture` sat *outside* the try/catch that
+  wraps the report call, so a slow GPS fix could leave the user stuck on
+  "Relaying SOS…" forever, with no error and no way back. On an emergency
+  screen that's the worst possible failure mode.
+- **`home_screen.dart`** — same call, unawaited from `initState()`, with no
+  try/catch at all. A throw here meant `_deviceId` was never set, silently
+  breaking SOS, bystander reporting *and* mesh relay start for the entire
+  session.
+
+Both now catch and treat a failed fix exactly like a null one, falling
+through to the existing India-default coordinates. **A location error must
+never block the report from going out** — a report with coarse coordinates
+is vastly better than no report.
+
+`bystander_tab.dart` was already correct (its `getCurrentFix()` call is
+inside the try block) — left alone.
+
+If you add another `getCurrentFix()` caller, guard it the same way.
+
 ## Known gaps / simplifications
 
 - No SMS (Exotel) transport — still fully deferred, no code exists.

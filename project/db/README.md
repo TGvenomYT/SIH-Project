@@ -21,6 +21,40 @@ phones use `supabase.auth.signInAnonymously()` once on first launch so
 `owner_id` can be scoped by `auth.uid()` without forcing a login screen
 during an emergency.
 
+### ⚠️ `is_anonymous` is not the same as "not authenticated" (fixed 2026-09-04)
+
+The `"fl_profiles: officers read all"` SELECT policy originally read:
+
+```sql
+COALESCE((jwt() ->> 'is_anonymous')::boolean, false) = false
+```
+
+The intent was "only real officers". The bug: a request carrying only the
+**public anon API key** has no `is_anonymous` claim at all, so `COALESCE`
+defaulted it to `false` and the check *passed*. Every officer's name, badge
+id and station was readable by anyone on the internet, no login — which
+went from "tailnet-only" to "publicly reachable" the moment the API was
+exposed at safesphere.me.
+
+The first fix attempt (`auth.role() = 'authenticated'`) was **also wrong**,
+and E2E testing caught it: `signInAnonymously()` sessions — which every
+victim-app install creates — *also* carry `role: authenticated`. Only the
+`is_anonymous` claim distinguishes them.
+
+The correct policy needs **both** conditions, and this is what's live:
+
+```sql
+USING (
+  auth.role() = 'authenticated'                                -- blocks the bare anon key
+  AND COALESCE((jwt() ->> 'is_anonymous')::boolean, false) = false  -- blocks anonymous sessions
+)
+```
+
+**If you add any policy meant to mean "a real logged-in officer", use both
+clauses.** Either one alone leaves a hole. Verify by hitting the live API
+with (a) just the anon key and (b) a `signInAnonymously()` token — both must
+return `[]`.
+
 **All writes to `fl_incidents` must go through the RPCs**
 (`fl_report_incident`, `fl_cancel_incident`, `fl_acknowledge_incident`,
 `fl_dispatch_incident`, `fl_resolve_incident`, `fl_reopen_incident`,

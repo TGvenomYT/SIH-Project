@@ -1,0 +1,205 @@
+# Deployment & Operations — safesphere.me
+
+Everything below is live as of 2026-09-04. This is the whole path from a
+`git push` to what a judge sees in a browser.
+
+---
+
+## What's live, where
+
+| URL | What it serves |
+|---|---|
+| `https://safesphere.me/` | Public landing page |
+| `https://safesphere.me/dashboard/` | Officer authority dashboard (login required) |
+| `https://safesphere.me/downloads/safesphere-victim.apk` | Victim app (direct sideload) |
+| `https://safesphere.me/downloads/safesphere-police.apk` | Police app (direct sideload) |
+| `https://safesphere.me/rest/v1/*`, `/auth/v1/*`, `/realtime/v1/*`, `/storage/v1/*`, `/functions/v1/*` | Supabase API, proxied to Kong |
+
+**One domain, no subdomains.** The API is split off by *path*, not by
+hostname — `VITE_SUPABASE_URL` is just `https://safesphere.me`, and the
+tunnel routes those five path prefixes to Kong while everything else falls
+through to the static site. This was a deliberate call, not an accident of
+setup.
+
+---
+
+## The serving path
+
+```
+browser
+  └─ HTTPS ─> Cloudflare edge            (TLS terminates here; free Universal SSL cert)
+       └─ Cloudflare Tunnel              (outbound-only from the server; no inbound ports)
+            └─ myserver (home, Ubuntu)
+                 ├─ :8092  nginx container "sih-website"  → static site + /dashboard + /downloads
+                 └─ :8005  Supabase Kong                  → /rest/v1, /auth/v1, /realtime/v1, ...
+```
+
+### Why a tunnel and not port forwarding
+
+The origin is a **residential connection behind an Airtel router**. Two
+problems ruled port-forwarding out:
+
+1. The router's port-forward/UPnP behaviour was never confirmed, and the
+   public IP (`171.76.106.52` at time of writing) is not guaranteed static.
+2. Docker publishes container ports *below* ufw's rules on this box, so
+   "just open 80/443" would have exposed more than intended.
+
+A Cloudflare Tunnel needs **zero inbound ports** and doesn't care what the
+public IP is, which sidesteps both. It also means the origin IP is never
+exposed to visitors.
+
+### Tunnel details
+
+- Tunnel name `safesphere`, ID `924a691b-6642-4d7a-aece-3b186c381bd8`
+- Config: `~/.cloudflared/config.yml` on myserver
+- Credentials: `~/.cloudflared/<tunnel-id>.json` (**secret** — never commit)
+- Runs as a **systemd service**: `/etc/systemd/system/cloudflared.service`,
+  enabled at boot, `Restart=on-failure`, runs as the `rathinaswamy` user
+  (not root — it doesn't need root and shouldn't have it).
+
+```bash
+sudo systemctl status cloudflared      # health
+journalctl -u cloudflared -f           # live logs
+```
+
+**Known benign log noise:** the connectivity pre-check reports
+`region2.v2.argotunnel.com` QUIC/TCP as blocked and prints
+`SUMMARY: Environment has critical failures`. This is *not* fatal — region1
+connects fine and four edge connections register normally. Ignore it unless
+`Registered tunnel connection` lines stop appearing.
+
+---
+
+## The website container
+
+```bash
+docker run -d --name sih-website \
+  -p 8092:80 \
+  -v ~/SIH-Project/project/website/landing-page/dist:/usr/share/nginx/html:ro \
+  -v ~/SIH-Project/project/website/nginx.conf:/etc/nginx/conf.d/default.conf:ro \
+  --restart unless-stopped \
+  nginx:alpine
+```
+
+Deliberately a **standalone container**, not the box's native nginx — that
+one already serves n8n and is `sudo`-gated, which isn't available
+non-interactively. Same isolation pattern as `safesphere-downloads`.
+
+The document root is a **bind mount of the build output**, so a deploy is
+just "replace the files" — no image rebuild, no container restart.
+
+### ⚠️ Editing `nginx.conf` requires recreating the container
+
+It's a **single-file** bind mount. `git pull` replaces the file with a new
+inode, which orphans the mount — the container keeps serving the *old*
+config and `nginx -s reload` won't help, because it re-reads the stale
+inode. After changing `nginx.conf`:
+
+```bash
+docker rm -f sih-website && docker run -d --name sih-website ...   # full command above
+```
+
+This cost real debugging time once. Don't repeat it.
+
+### What `nginx.conf` does
+
+- **`http://` → `https://` redirect**, keyed on `X-Forwarded-Proto`.
+  `$scheme` is always `http` here (TLS ends at Cloudflare), so it can't be
+  used. Without this, Cloudflare happily serves plain HTTP and the browser
+  shows "Not Secure".
+- **`/assets/` → `max-age=31536000, immutable`.** Vite content-hashes these
+  filenames, so caching forever is safe.
+- **`*.html` and `sw.js`/`registerSW.js` → `no-cache`.** A deploy must go
+  live immediately, and a stale cached service worker can pin an old build
+  indefinitely.
+
+---
+
+## CI/CD
+
+`.github/workflows/deploy-website.yml` — runs on push to `main` touching
+`project/website/**`, or manually via `workflow_dispatch`.
+
+Runs on a **self-hosted GitHub Actions runner on myserver** (`~/actions-runner`,
+labels `self-hosted,myserver`). Self-hosted because it needs local Docker and
+filesystem access, and because the runner connects *outbound* to GitHub — no
+inbound ports, same reasoning as the tunnel. No SSH keys are shared with GitHub.
+
+Pipeline: reclaim workspace ownership → checkout → write dashboard `.env` →
+build dashboard → copy into `landing-page/public/dashboard` → build
+landing-page → bundle APKs → `rsync` into the live-served path → smoke test
+(local *and* public URL).
+
+### Three real failure modes this pipeline hit, and their fixes
+
+1. **`npm install` → `ETIMEDOUT`.** This box's outbound network is
+   intermittently flaky. Fixed with npm retry config plus a 3-attempt loop.
+   If a build fails on network, re-run before investigating anything else.
+2. **Root-owned build output.** The `node:20` build container writes as
+   root, so the runner user then can't `mkdir` inside `dist/`. Fixed by
+   doing mkdir+copy+chown together inside one root container.
+3. **Root-owned leftovers broke the *next* run's checkout** (`EACCES` on
+   unlink). Fixed with a "reclaim ownership of workspace" step that runs
+   first, every run.
+
+### Starting the runner
+
+It runs via `nohup ./run.sh` and is **not** a systemd service — it will not
+survive a reboot. Making it one is an open task.
+
+```bash
+cd ~/actions-runner && nohup ./run.sh > runner.log 2>&1 & disown
+```
+
+---
+
+## Mobile app releases
+
+APKs are **not** built by CI — that needs the Android SDK and Flutter, which
+aren't installed on myserver. Builds happen on the developer Mac:
+
+```bash
+cd project/mobile-app/victim-app && flutter build apk --debug
+scp build/app/outputs/flutter-apk/app-debug.apk \
+    myserver:~/safesphere-downloads/safesphere-victim.apk
+```
+
+CI's bundling step copies from `~/safesphere-downloads/` into the site, so
+uploading there is what publishes a new APK.
+
+**Always verify the checksum after upload.** These are ~200MB each over a
+residential *upload* link and transfers have been silently truncated before:
+
+```bash
+md5 build/app/outputs/flutter-apk/app-debug.apk
+ssh myserver 'md5sum ~/safesphere-downloads/safesphere-victim.apk'
+```
+
+---
+
+## Frontend caching
+
+The dashboard registers a **service worker** (`vite-plugin-pwa`, Workbox
+`generateSW`) scoped to `/dashboard/`, precaching the app shell. The origin
+is a home connection behind a tunnel, so a repeat visit skipping that hop
+entirely is a large win.
+
+`registerType: 'autoUpdate'`. Scope is deliberately `/dashboard/` and the
+navigate-fallback denylist excludes `/rest/v1/` and `/auth/v1/` — the
+service worker must never cache or fall back over the API.
+
+**When debugging "my change isn't showing up": hard-refresh (⌘⇧R), or use a
+private window.** A normal reload can be served by the service worker.
+
+---
+
+## Known open items
+
+- **Runner isn't a systemd service** — won't survive a reboot.
+- **Cloudflare Browser Cache TTL** is at its 4h default, which overrides the
+  origin's `no-cache` on `sw.js` at the edge. Set it to *Respect Existing
+  Headers* under Caching → Configuration. Low impact: browsers bypass HTTP
+  cache for a service worker's own script anyway.
+- **Public IP may not be static.** Doesn't matter while the tunnel is used
+  (it makes outbound connections), but any future direct-IP DNS record would
+  need dynamic DNS.

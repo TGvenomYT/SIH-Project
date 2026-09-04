@@ -86,6 +86,51 @@ interface (`curl` against `http://100.100.35.38:8005`, the same endpoint
   4-device floor). Confirmed both via the RPC's return value and a direct
   `fl_incidents` query.
 
+## Deployment, map framing, and precaching (2026-09-04)
+
+**Live at https://safesphere.me/dashboard/.** Built with `base: '/dashboard/'`
+so it can be served from that subpath of the landing page's origin — without
+that, Vite emits root-absolute `/assets/...` URLs, they 404 under
+`/dashboard/`, and the page renders unstyled with the auth-state toggle
+broken. See `project/docs/deployment.md`.
+
+### The "map shows the whole world" bug — it was data, not code
+
+The dashboard opened on a world map for a while. The cause was **not** the
+`setView([20.5937, 78.9629], 5)` default and not a caching problem: it was
+`fitBounds()` doing its job correctly on polluted data. Six incidents in the
+table carried the Android emulator's default Mountain View fix
+(`37.4219983, -122.084`) from test runs, so the fitted bounds legitimately
+spanned California to India.
+
+Two guards now make the failure mode impossible regardless of data hygiene:
+
+- `minZoom: 4` on the map — India-scale is the furthest it can zoom out.
+- `maxZoom: 11` on `fitBounds` — a tight cluster can't slam to street level.
+
+**Lesson worth keeping: when the map framing looks wrong, check the incident
+coordinates before touching the map code.** Emulator-origin rows are easy to
+spot — `37.4219983, -122.084` is Google HQ.
+
+### Leaflet container sizing
+
+`#map` is sized by its flex parent, and Leaflet measures the container once
+at `L.map()` init. A late web-font reflow could leave it computing tiles
+against a stale size. A `ResizeObserver` now calls `invalidateSize()` on any
+real size change.
+
+### Service worker
+
+`vite-plugin-pwa` (Workbox `generateSW`) precaches the app shell, scoped to
+`/dashboard/`, `registerType: 'autoUpdate'`. The origin is a home connection
+behind a tunnel, so skipping that hop on repeat visits is a real win. The
+navigate-fallback denylist excludes `/rest/v1/` and `/auth/v1/` — the worker
+must never cache or fall back over the API.
+
+**While developing: hard-refresh (⌘⇧R) or use a private window.** A normal
+reload can be served by the service worker, which will make you think a
+deploy didn't land when it did.
+
 ## Known gaps / found during this build
 
 1. **RLS bug found and fixed**: `fl_profiles`'s own "officers read all"

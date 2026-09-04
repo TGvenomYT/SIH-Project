@@ -3,3 +3,9 @@
 **/dist/
 .DS_Store
 project/website/landing-page/public/dashboard/
+
+# Claude Code local session state (per-developer permissions, scratch
+# plans, agent memory) - never belongs in a shared repo.
+.claude/
+**/.claude/
+CLAUDE.local.md

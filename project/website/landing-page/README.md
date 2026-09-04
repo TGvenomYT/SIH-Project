@@ -12,7 +12,23 @@ npm install
 npm run dev
 ```
 
-## Known gaps / TODO
+## Deployed
+
+**Live at https://safesphere.me/ since 2026-09-04.** Built output is served
+by the `sih-website` nginx container and deployed automatically by CI on
+push to `main` — see `project/docs/deployment.md` for the full picture.
+
+Both of the "revisit before the judged demo" items below are **now
+resolved**, and the notes are kept only as history:
+
+- The dashboard link is a same-origin relative path (`/dashboard/index.html`),
+  so it resolves on whatever host serves this page — no hardcoded
+  `localhost`. The dashboard build is copied into `public/dashboard/` at
+  build time (that directory is generated and gitignored).
+- APK links are same-origin `/downloads/*.apk`, not the old Tailscale-only
+  IP, so they work for anyone on the public internet.
+
+## Known gaps / TODO (historical — see above for current state)
 
 - **Fixed 2026-08-31 (found during E2E testing)**: the "Officer login" /
   "Open authority dashboard" links pointed to
