@@ -237,6 +237,19 @@ onAuthStateChange(handleSession);
 function startApp() {
   const map = L.map('map', { zoomControl: true }).setView([20.5937, 78.9629], 5);
   activeMap = map;
+
+  // #map is sized by its flex parent, not a fixed size, so Leaflet's
+  // one-time container measurement at L.map() init can go stale - a late
+  // web-font swap or any other post-init reflow leaves the map computing
+  // tile positions against the wrong container size (looks "zoomed out to
+  // the whole world" even though setView above is correct). Re-measure on
+  // every actual size change instead of trusting the initial snapshot.
+  const mapEl = document.getElementById('map');
+  if (mapEl && 'ResizeObserver' in window) {
+    new ResizeObserver(() => map.invalidateSize()).observe(mapEl);
+  }
+  requestAnimationFrame(() => map.invalidateSize());
+
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     attribution: '&copy; OpenStreetMap contributors',
     maxZoom: 19,

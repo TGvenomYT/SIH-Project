@@ -1,4 +1,5 @@
 import { defineConfig } from 'vite';
+import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
   // Lets a production build be dropped at landing-page/public/dashboard/ and
@@ -13,4 +14,22 @@ export default defineConfig({
   server: {
     allowedHosts: true,
   },
+  plugins: [
+    VitePWA({
+      // Origin (nginx) is a residential home connection behind a tunnel -
+      // service-worker precaching lets a repeat visit skip that hop
+      // entirely instead of re-fetching JS/CSS every load.
+      registerType: 'autoUpdate',
+      injectRegister: 'auto',
+      scope: '/dashboard/',
+      base: '/dashboard/',
+      manifest: false,
+      workbox: {
+        globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
+        navigateFallback: '/dashboard/index.html',
+        // never precache/serve a stale copy of the API or the landing page
+        navigateFallbackDenylist: [/^\/(?!dashboard)/, /\/rest\/v1\//, /\/auth\/v1\//],
+      },
+    }),
+  ],
 });
