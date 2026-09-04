@@ -114,7 +114,18 @@ class _SosTabState extends State<SosTab> with SingleTickerProviderStateMixin {
     setState(() => _phase = SosPhase.relaying);
     final id = _incidentId!;
 
-    final fix = await _fixFuture;
+    // getCurrentFix() can throw (e.g. Geolocator's own timeLimit expiring
+    // with no fix) - that must never block the report itself. Treat a
+    // failed/late fix exactly like a null one: fall through to the
+    // India-default coordinates below rather than leaving the user stuck
+    // on "Relaying SOS..." with no rescue path.
+    LocationFix? fix;
+    try {
+      fix = await _fixFuture;
+    } catch (_) {
+      fix = null;
+    }
+
     try {
       final reportFuture = widget.supabaseService.transmission
           .reportIncident(

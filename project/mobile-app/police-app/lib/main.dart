@@ -27,7 +27,7 @@ class PoliceApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'SafeSphere — Responder',
+      title: 'SafeSphere — Officer',
       debugShowCheckedModeBanner: false,
       theme: buildResponderTheme(),
       home: const _AuthGate(),

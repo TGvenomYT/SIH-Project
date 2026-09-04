@@ -48,7 +48,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _initDevice() async {
-    final fix = await LocationService().getCurrentFix();
+    // getCurrentFix() can throw (e.g. Geolocator's own timeLimit expiring
+    // with no fix). This runs unawaited from initState(), so an uncaught
+    // throw here would silently strand the whole app with no deviceId ever
+    // set - no SOS, no bystander report, no mesh relay start. A missing fix
+    // must degrade to the India-default fallback below, never abort launch.
+    LocationFix? fix;
+    try {
+      fix = await LocationService().getCurrentFix();
+    } catch (_) {
+      fix = null;
+    }
     final id = await widget.supabaseService.ensureDeviceRow(
       zone: widget.zone,
       lat: fix?.lat ?? 20.5937,
