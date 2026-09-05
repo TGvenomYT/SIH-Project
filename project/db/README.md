@@ -325,3 +325,51 @@ it is per-IP rate limiting at the edge, which Postgres cannot see.
 not charging — `fl_stalled_devices` excludes charging phones, and an
 emulator usually reports itself as charging, so an emulator will not
 appear as a peer to anyone.
+
+---
+
+## 2026-09-06 (part B) — CWC gauges arm Layer 1
+
+`migrations/2026-09-06_cwc-gauge-arming.sql`, plus
+`project/services/cwc-gauge-crawler/` (read its README first).
+
+`fl_risk_zones.active` — the switch that decides whether stillness
+clustering runs at all — used to be flipped by hand. It can now be driven
+by the Central Water Commission's live flood-forecast feed, so detection
+stands by until real water is rising.
+
+New: `fl_flood_gauges` (station catalogue), `fl_gauge_readings`
+(append-only observations), `fl_zone_gauges` (which gauge governs which
+ward, and whether it arms at WARNING or DANGER), plus
+`armed_source`/`auto_armed_at`/`gauge_status_at` on `fl_risk_zones`.
+Functions: `fl_ingest_gauge_readings`, `fl_apply_gauge_arming`,
+`fl_zone_gauge_status`, `fl_upsert_gauge_meta`.
+
+**The three refusals, all verified in a rolled-back transaction:**
+
+| situation | what happens |
+| --- | --- |
+| gauge at DANGER, ward disarmed | armed, `severity=severe`, `armed_source=gauge` |
+| ward armed **by an officer**, its gauge goes normal | stays armed, forever, `armed_source=officer` |
+| gauge last reported 3 days ago | nothing changes at all |
+| all mapped gauges normal, but < 6 h | stays armed |
+| all mapped gauges normal for > 6 h, feed alive | stood down |
+
+A machine may only ever stand down what it armed itself, and never acts on
+stale or missing data — "CWC is down so we stopped looking for victims" is
+not an acceptable failure mode.
+
+**Writes are locked to the crawler.** There is no insert policy on
+`fl_gauge_readings` or `fl_flood_gauges`; ingest goes through a SECURITY
+DEFINER RPC called with the service-role key. A fabricated `DANGER`
+reading arms a ward, and a fabricated `NORMAL` one can stand one down, so
+an anonymous session must not be able to write either (verified: 42501).
+Reading is public — it is government data, and the victim app benefits
+from it too.
+
+**This does not make false positives zero.** It removes the class where a
+ward that isn't flooding at all raises a cluster. Inside a genuinely
+flooding ward, sleeping households, hotels and hospitals still exist —
+that is what the check-in gate, `fl_zone_exceptions`, night tiering and
+density flagging are for. CWC's ~200 river-gauge forecast stations also
+miss urban drain flooding entirely, which is why the manual switch stays.

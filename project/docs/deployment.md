@@ -258,3 +258,13 @@ cd project/mobile-app/victim-app && flutter test
 
 APKs are still built on the Mac and `scp`'d — that part is unchanged, and
 is the same reason CI can't build them either.
+
+### Services running on myserver
+
+| container | what it is | survives reboot |
+| --- | --- | --- |
+| `sih-website` | static site + dashboard (nginx) | yes |
+| `safesphere-downloads` | APK downloads (nginx) | yes |
+| `safesphere-cwc-crawler` | CWC flood-gauge poller (see `project/services/cwc-gauge-crawler/`) | yes (`--restart unless-stopped`) |
+| cloudflared | systemd unit | yes |
+| `~/actions-runner` | CI runner, `nohup ./run.sh` | **no** — still open, see above |

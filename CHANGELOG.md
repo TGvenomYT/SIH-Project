@@ -6,6 +6,55 @@ dates, not always 1:1 with commit timestamps — several work sessions were
 committed together in one batch (noted where relevant). Commit hashes refer
 to `main` in this repo.
 
+## [Unreleased] — 2026-09-06: CWC river gauges arm Layer 1
+
+Stillness detection becomes a standby layer. `fl_risk_zones.active` — the
+switch that decides whether clustering runs in a ward at all — used to be
+flipped by hand, which made the whole false-positive story depend on an
+officer remembering. It can now be driven by the Central Water
+Commission's live flood-forecast feed.
+
+### Added
+- **`project/services/cwc-gauge-crawler/`** — stdlib-only Python, deployed
+  on myserver as `safesphere-cwc-crawler` (`--restart unless-stopped`, so
+  unlike the Actions runner it survives a reboot). Polls
+  `ffs.india-water.gov.in` every 15 minutes; the feed is public,
+  unauthenticated, and `robots.txt` permits it. 140 stations were at or
+  above warning level on first run.
+- **Schema**: `fl_flood_gauges`, `fl_gauge_readings` (append-only),
+  `fl_zone_gauges` (which gauge governs which ward, arming at WARNING or
+  DANGER), and `armed_source`/`auto_armed_at`/`gauge_status_at` on
+  `fl_risk_zones`. All policy lives in SQL — `fl_apply_gauge_arming` — so
+  it can be read and tested without redeploying a scraper.
+- **Dashboard**: live gauge status per zone row, a gauge picker, and an
+  "armed by CWC gauge" / "armed by officer" badge.
+
+### The refusals, each verified in a rolled-back transaction
+A machine may only ever stand down what it armed itself: a ward an officer
+armed stays armed even after its gauge goes normal. Nothing is disarmed on
+stale or missing data — a feed that goes quiet leaves everything as it was,
+because "CWC is down so we stopped looking for victims" is not an
+acceptable failure mode. And stand-down is late: six unbroken hours of
+normal readings, since a falling river does not mean dry streets or that
+anyone trapped has got out.
+
+### Honest limits
+This does **not** make false positives zero. It removes the class where a
+ward that isn't flooding at all raises a cluster. Inside a genuinely
+flooding ward, sleeping households, hotels and hospitals still exist —
+check-in, zone exceptions, night tiering and density flagging remain the
+answer there. CWC's ~200 river-gauge forecast stations also miss urban
+drain flooding, so the manual switch stays and is never overridden.
+
+### Also fixed — the test harness had been lying
+Two "test artifacts" earlier in this work (a shelter approval that
+reported success but stayed pending; a gauge mapping that returned a row
+but never existed) had one real cause: piping `curl` straight into a
+parser inside `$( )`. The parser exits, the connection is torn down, and
+PostgREST rolls the transaction back *after* emitting the response. Both
+suites now capture the response into a variable first. Worth remembering
+before blaming flakiness.
+
 ## [Unreleased] — 2026-09-05: hazard overlay, community shelters, durable outbox, density + ghost handling
 
 Six of the eight features ideated on the morning of 2026-09-05 were built;

@@ -313,3 +313,24 @@ a device feeding Layer-1 clustering, and doing that silently on a timer
 would drop seeded demo devices mid-presentation with no visible cause.
 Reversible — any real heartbeat un-archives. Devices tied to an open
 incident are never archived.
+
+## 2026-09-06 — CWC river gauges on each zone
+
+Each risk-zone row now carries the gauges that govern it: live status
+(normal / above warning / above danger), trend, level, when it was last
+seen, and whether it is stale and therefore being ignored. A badge says
+whether the ward is **armed by CWC gauge** or **armed by officer** —
+provenance is shown rather than hidden, because the arming pass may only
+ever stand down what it armed itself.
+
+Officers map a gauge to a ward from a picker (`fl_flood_gauges`, named
+from CWC) and choose whether it arms at WARNING or only at DANGER. That
+mapping is deliberately a human decision: the nearest gauge by
+straight-line distance is frequently the wrong river, the wrong side of a
+barrage, or upstream of a confluence.
+
+A stale gauge is drawn grey, not in alarm colours — its last known level
+is not a live reading, and colouring it red would imply one.
+
+See `project/services/cwc-gauge-crawler/README.md` for where the data
+comes from and what it does not fix.

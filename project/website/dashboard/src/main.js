@@ -36,6 +36,13 @@ import {
 } from './hazards.js';
 import { fetchCommunityShelters, subscribeCommunityShelters } from './communityShelters.js';
 import { geoJsonOuterRings, ringToGeoJsonPolygon } from './geo.js';
+import {
+  fetchZoneGaugeStatus,
+  fetchGaugeCatalog,
+  addZoneGauge,
+  removeZoneGauge,
+  subscribeGaugeReadings,
+} from './gauges.js';
 
 const COLORS = {
   sos: '#d6489a',
@@ -288,6 +295,8 @@ function startApp() {
   let incidentHazards = new Map();
   // While drawing a zone footprint: { zone, points: [[lat,lng], ...] }.
   let hazardDraft = null;
+  let latestGaugeStatus = [];
+  let gaugeCatalog = [];
   let mapFitted = false;
   let placementMode = null;
   // Cards are re-rendered from scratch on every poll/realtime refresh (full
@@ -615,6 +624,7 @@ function startApp() {
         <option value="warning" ${z.severity === 'warning' ? 'selected' : ''}>warning (needs 4+ devices)</option>
         <option value="severe" ${z.severity === 'severe' ? 'selected' : ''}>severe (needs 3+ devices)</option>
       </select>
+      ${gaugeBlockHtml(z)}
       <div class="zone-hazard-row">
         <button type="button" class="zone-draw" data-zone="${escapeAttr(z.zone)}">${hasFootprint ? 'Redraw' : 'Draw'} footprint</button>
         ${hasFootprint ? `<button type="button" class="zone-clear" data-zone="${escapeAttr(z.zone)}">Clear</button>` : ''}
@@ -634,11 +644,83 @@ function startApp() {
     return t ? String(t).slice(0, 5) : '';
   }
 
+  // ── CWC river gauges ──
+  // A ward mapped to a gauge arms itself from live Central Water
+  // Commission data, so stillness detection stands by until water is
+  // actually rising rather than waiting for someone to remember. The
+  // machine may only ever stand down what it armed itself — an officer's
+  // switch is never undone automatically, which is why provenance is
+  // shown here rather than hidden.
+  function gaugeBlockHtml(z) {
+    const rows = latestGaugeStatus.filter((g) => g.zone === z.zone);
+    const provenance =
+      z.active && z.armed_source === 'gauge'
+        ? '<span class="badge-gauge">armed by CWC gauge</span>'
+        : z.active
+          ? '<span class="badge-manual">armed by officer</span>'
+          : '';
+
+    const gaugeLines = rows.length
+      ? rows
+          .map((g) => {
+            const status = g.status ?? 'no reading yet';
+            const cls =
+              g.status === 'DANGER' || g.status === 'EXTREME'
+                ? 'gauge-danger'
+                : g.status === 'WARNING'
+                  ? 'gauge-warning'
+                  : 'gauge-normal';
+            const label = g.gauge_name ? `${g.gauge_name} (${g.station_code})` : g.station_code;
+            const seen = g.observed_at ? new Date(g.observed_at).toLocaleTimeString() : 'never';
+            return `<div class="gauge-line">
+              <span class="gauge-dot ${g.stale ? 'gauge-stale' : cls}"></span>
+              <span class="gauge-name">${escapeHtml(label)}</span>
+              <span class="detail">${escapeHtml(String(status))}${
+              g.trend && g.trend !== 'UNKNOWN' ? ` &middot; ${escapeHtml(g.trend.toLowerCase())}` : ''
+            }${g.value != null ? ` &middot; ${g.value} m` : ''} &middot; arms at ${escapeHtml(g.arm_on)}</span>
+              <span class="detail">${g.stale ? 'stale — ignored' : `seen ${seen}`}</span>
+              <button type="button" class="gauge-remove" data-zone="${escapeAttr(g.zone)}" data-station="${escapeAttr(
+                g.station_code
+              )}">×</button>
+            </div>`;
+          })
+          .join('')
+      : '<div class="detail">No river gauge mapped — this ward is armed by hand only.</div>';
+
+    const options = gaugeCatalog
+      .map(
+        (g) =>
+          `<option value="${escapeAttr(g.station_code)}">${escapeHtml(
+            g.name ? `${g.name} (${g.station_code})` : g.station_code
+          )}</option>`
+      )
+      .join('');
+
+    return `<div class="zone-gauges">
+      <div class="zone-gauges-head">CWC river gauges ${provenance}</div>
+      ${gaugeLines}
+      <div class="gauge-add">
+        <select class="gauge-select" data-zone="${escapeAttr(z.zone)}">
+          <option value="">Add a gauge…</option>${options}
+        </select>
+        <select class="gauge-armon" data-zone="${escapeAttr(z.zone)}">
+          <option value="WARNING">arm at warning</option>
+          <option value="DANGER">arm at danger</option>
+        </select>
+        <button type="button" class="gauge-add-btn" data-zone="${escapeAttr(z.zone)}">Add</button>
+      </div>
+    </div>`;
+  }
+
+  async function loadGauges() {
+    [latestGaugeStatus, gaugeCatalog] = await Promise.all([fetchZoneGaugeStatus(), fetchGaugeCatalog()]);
+  }
+
   async function loadAndRenderRiskZones() {
     // fl_hazard_zones() returns everything the plain zone list did, plus
     // the drawn footprint and whether it is hot right now — one source of
     // truth for the sidebar and the map overlay both.
-    latestHazards = await fetchHazardZones();
+    [latestHazards] = await Promise.all([fetchHazardZones(), loadGauges()]);
     latestZones = latestHazards;
     document.getElementById('risk-zone-list').innerHTML = latestZones.length
       ? latestZones.map(riskZoneRowHtml).join('')
@@ -717,6 +799,40 @@ function startApp() {
       startHazardDraft(drawBtn.dataset.zone);
       return;
     }
+    const addGaugeBtn = e.target.closest('.gauge-add-btn');
+    if (addGaugeBtn) {
+      const zone = addGaugeBtn.dataset.zone;
+      const row = addGaugeBtn.closest('.zone-gauges');
+      const station = row.querySelector('.gauge-select').value;
+      const armOn = row.querySelector('.gauge-armon').value;
+      if (!station) return;
+      addGaugeBtn.disabled = true;
+      try {
+        await addZoneGauge(zone, station, armOn);
+        await loadAndRenderRiskZones();
+        showToast(`${station} now governs ${escapeHtml(zone)}`, 'default');
+      } catch (err) {
+        console.error(err);
+        alert('Could not map that gauge — check the console (it may already be mapped).');
+        addGaugeBtn.disabled = false;
+      }
+      return;
+    }
+
+    const removeGaugeBtn = e.target.closest('.gauge-remove');
+    if (removeGaugeBtn) {
+      removeGaugeBtn.disabled = true;
+      try {
+        await removeZoneGauge(removeGaugeBtn.dataset.zone, removeGaugeBtn.dataset.station);
+        await loadAndRenderRiskZones();
+      } catch (err) {
+        console.error(err);
+        alert('Could not remove that gauge — check the console.');
+        removeGaugeBtn.disabled = false;
+      }
+      return;
+    }
+
     const clearBtn = e.target.closest('.zone-clear');
     if (clearBtn) {
       clearBtn.disabled = true;
@@ -1093,6 +1209,9 @@ function startApp() {
   refreshGhostCount();
 
   activeChannels.push(subscribeCommunityShelters(() => loadAndRenderCommunityShelters()));
+  // The crawler writes readings every 15 minutes; reflect an auto-arm as
+  // soon as it lands rather than on the next manual refresh.
+  activeChannels.push(subscribeGaugeReadings(() => loadAndRenderRiskZones()));
   activeChannels.push(subscribeIncidents(() => loadAndRenderIncidents()));
   activeChannels.push(subscribeIncidentCheckins(() => loadAndRenderIncidents()));
   activeChannels.push(subscribeSafePoints(() => loadAndRenderSafePoints()));

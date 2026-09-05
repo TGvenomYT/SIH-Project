@@ -586,6 +586,54 @@ html, body {
 .safe-point-btn-shelter.armed { background: color-mix(in srgb, var(--shelter) 20%, transparent); border-color: var(--shelter); color: var(--ink); }
 .safe-point-btn-hospital.armed { background: color-mix(in srgb, var(--hospital) 20%, transparent); border-color: var(--hospital); color: var(--ink); }
 
+/* CWC river gauges inside a zone row */
+.zone-gauges {
+  border-top: 1px dashed var(--panel-border);
+  padding-top: 0.45rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.zone-gauges-head {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-faint);
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.gauge-line { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; font-size: 0.72rem; }
+.gauge-name { color: var(--ink); font-size: 0.75rem; }
+.gauge-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+/* A stale gauge is greyed, not coloured: it is being ignored by the
+   arming pass, and showing its last known level in alarm red would imply
+   a live reading that isn't there. */
+.gauge-stale { background: var(--ink-faint); }
+.gauge-normal { background: var(--shelter); }
+.gauge-warning { background: var(--esc); }
+.gauge-danger { background: var(--sos); }
+.gauge-remove {
+  background: transparent; border: none; color: var(--ink-faint);
+  cursor: pointer; font-size: 0.9rem; line-height: 1; padding: 0 0.2rem;
+}
+.gauge-remove:hover { color: var(--sos); }
+.gauge-add { display: flex; gap: 0.3rem; flex-wrap: wrap; align-items: center; }
+.gauge-add select {
+  background: var(--bg); border: 1px solid var(--panel-border); border-radius: 0.3rem;
+  color: var(--ink); font-family: inherit; font-size: 0.68rem; padding: 0.15rem 0.25rem; max-width: 11rem;
+}
+.gauge-add button {
+  background: transparent; border: 1px solid var(--panel-border); border-radius: 0.3rem;
+  color: var(--ink-soft); cursor: pointer; font-family: inherit; font-size: 0.68rem; padding: 0.15rem 0.45rem;
+}
+.badge-gauge, .badge-manual {
+  font-size: 0.6rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.03em;
+  border-radius: 999px; padding: 0.05rem 0.4rem;
+}
+.badge-gauge { background: color-mix(in srgb, var(--shelter) 22%, transparent); color: var(--shelter); }
+.badge-manual { background: transparent; color: var(--ink-faint); border: 1px solid var(--panel-border); }
+
 /* Hazard footprint controls inside a zone row */
 .zone-hazard-row {
   display: flex;
