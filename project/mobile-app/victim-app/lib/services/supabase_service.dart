@@ -24,6 +24,13 @@ class SupabaseService {
 
   static const _deviceIdKey = 'fl_device_id';
 
+  /// Last successfully fetched map layers. This service outlives every
+  /// screen, so a tab switch back to the map can paint from these
+  /// immediately and refresh in the background, instead of showing a
+  /// spinner while it re-fetches what it just had.
+  List<SafePoint>? cachedSafePoints;
+  List<HazardZone>? cachedHazardZones;
+
   /// Restores anything left queued from a previous run and starts the
   /// retry pump. Called once at launch, before any UI can send: an SOS
   /// the phone failed to deliver yesterday evening is still worth
@@ -152,7 +159,9 @@ class SupabaseService {
 
   Future<List<SafePoint>> fetchSafePoints() async {
     final rows = await client.from('fl_safe_points').select();
-    return (rows as List).map((r) => SafePoint.fromJson(r as Map<String, dynamic>)).toList();
+    final points = (rows as List).map((r) => SafePoint.fromJson(r as Map<String, dynamic>)).toList();
+    cachedSafePoints = points;
+    return points;
   }
 
   Future<List<RiskZone>> fetchRiskZones() async {
@@ -208,7 +217,9 @@ class SupabaseService {
   /// its own copy of the window/active logic to drift.
   Future<List<HazardZone>> fetchHazardZones() async {
     final rows = await client.rpc('fl_hazard_zones');
-    return (rows as List).map((r) => HazardZone.fromJson(r as Map<String, dynamic>)).toList();
+    final zones = (rows as List).map((r) => HazardZone.fromJson(r as Map<String, dynamic>)).toList();
+    cachedHazardZones = zones;
+    return zones;
   }
 
   /// Which armed hazard footprints (if any) contain this point.

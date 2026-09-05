@@ -454,6 +454,38 @@ device" indefinitely. It now checks whether the update actually matched a
 row and mints a fresh one if not. Verified on the emulator by deleting
 the row out from under a running install.
 
+### Map loading
+
+The map tab never blocks on a spinner. Three things used to make it slow,
+and all three are fixed:
+
+1. **A GPS lock was awaited before the network fetches**, so the wait was
+   the *sum* of the two rather than the longer of them — and
+   `getCurrentPosition`'s 8s `timeLimit` **throws**, so a phone with no
+   quick fix paid the full 8s before anything at all was drawn.
+   Everything now runs concurrently and each result lands as it arrives.
+2. **Nothing rendered until all of it finished.** The map itself needs
+   neither a fix nor a round trip to start drawing, so it draws
+   immediately — at the India default with an honest "finding your
+   location" strip if there's no fix yet, and the camera moves to the
+   first real fix through a `MapController` (only the first, after that
+   the user owns the view).
+3. **Every tab switch rebuilt it from scratch.** The nav uses an
+   `AnimatedSwitcher`, so only the selected tab is mounted and re-entering
+   the map re-did the whole sequence. The last fix (`LocationService.lastFix`,
+   shared across screens) and the last fetched layers
+   (`SupabaseService.cachedSafePoints/cachedHazardZones`) now survive the
+   rebuild, so a revisit paints instantly and refreshes behind the scenes.
+
+Also: `Geolocator.getLastKnownPosition()` gives the map somewhere real to
+point within milliseconds while a precise fix is still coming. It is used
+**only** for the map camera — an SOS always waits for a real fix.
+
+Measured on the emulator: map fully painted ~2s after opening the tab,
+including the worst case of a cold start with location services switched
+off entirely. Turning location on while the tab is open recovers on the
+next 45s refresh.
+
 ### Tests
 
 `flutter test` **passes** (9 tests). `test/outbox_test.dart` covers

@@ -29,6 +29,7 @@ class MapTab extends StatefulWidget {
 
 class _MapTabState extends State<MapTab> {
   final _locationService = LocationService();
+  final _mapController = MapController();
   LocationFix? _fix;
   List<SafePoint> _safePoints = [];
   List<HazardZone> _hazards = [];
@@ -36,12 +37,23 @@ class _MapTabState extends State<MapTab> {
   List<CommunityShelter> _communityShelters = [];
   List<HazardZone> _hazardsHere = [];
   bool _zoneActive = false;
-  bool _loading = true;
   Timer? _refreshTimer;
+  bool _mapReady = false;
+  bool _centredOnFix = false;
 
   @override
   void initState() {
     super.initState();
+    // Paint from whatever is already known — the last fix any screen
+    // obtained and the last layers this service fetched — so switching
+    // back to this tab is instant. Everything below refreshes it in the
+    // background. There is deliberately no full-screen spinner any more:
+    // the map itself is the most useful thing on this screen, and it does
+    // not need a GPS lock or a network round trip to start drawing.
+    _fix = LocationService.lastFix;
+    _safePoints = widget.supabaseService.cachedSafePoints ?? const [];
+    _hazards = widget.supabaseService.cachedHazardZones ?? const [];
+    _applyZoneActive();
     _load();
     // Peers and shelter availability both change on the order of minutes,
     // so a slow refresh is plenty and keeps this off the battery budget
@@ -49,83 +61,133 @@ class _MapTabState extends State<MapTab> {
     _refreshTimer = Timer.periodic(const Duration(seconds: 45), (_) => _refreshLive());
   }
 
+  void _applyZoneActive() {
+    final match = _hazards.where((z) => z.zone == widget.zone);
+    _zoneActive = match.isNotEmpty && match.first.active;
+  }
+
   @override
   void dispose() {
     _refreshTimer?.cancel();
+    _mapController.dispose();
     super.dispose();
   }
 
-  Future<void> _load() async {
-    LocationFix? fix;
-    try {
-      fix = await _locationService.getCurrentFix();
-    } catch (_) {
-      fix = null; // never let a missing fix blank the whole map
-    }
-
-    List<SafePoint> safePoints = const [];
-    List<HazardZone> hazards = const [];
-    bool zoneActive = false;
-    try {
-      final results = await Future.wait([
-        widget.supabaseService.fetchSafePoints(),
-        widget.supabaseService.fetchHazardZones(),
-      ]);
-      safePoints = results[0] as List<SafePoint>;
-      hazards = results[1] as List<HazardZone>;
-      final match = hazards.where((z) => z.zone == widget.zone);
-      zoneActive = match.isNotEmpty && match.first.active;
-    } catch (_) {
-      // Offline: still draw the map and whatever position we have.
-    }
-
-    if (!mounted) return;
-    setState(() {
-      _fix = fix;
-      _safePoints = safePoints;
-      _hazards = hazards;
-      _zoneActive = zoneActive;
-      _loading = false;
-    });
-    await _refreshLive();
+  /// Fires every source concurrently and lets each one land as it
+  /// arrives. Nothing here is awaited in sequence on purpose: a GPS lock
+  /// can take up to 8 seconds (and *throws* on timeout), and chaining the
+  /// network fetches behind it meant the whole screen sat on a spinner
+  /// for the sum of the two rather than the longer of them.
+  void _load() {
+    unawaited(_loadLastKnownFix());
+    unawaited(_loadFix());
+    unawaited(_loadSafePoints());
+    unawaited(_loadHazards());
+    unawaited(_refreshLive());
   }
 
-  /// The parts that change while the screen is open. Each is independently
-  /// guarded: peer awareness failing must not also wipe the shelter list.
-  Future<void> _refreshLive() async {
-    final deviceId = widget.deviceId;
-    final fix = _fix;
+  Future<void> _loadLastKnownFix() async {
+    if (_fix != null) return; // already have something to draw
+    final fix = await _locationService.getLastKnownFix();
+    if (fix != null) _onFix(fix);
+  }
 
-    List<StalledPeer> peers = _peers;
-    List<CommunityShelter> shelters = _communityShelters;
-    List<HazardZone> here = _hazardsHere;
-
-    if (deviceId != null) {
-      try {
-        peers = await widget.supabaseService.fetchNearbyPeers(deviceId);
-      } catch (_) {
-        peers = const [];
-      }
-      try {
-        shelters = await widget.supabaseService.fetchNearbyShelters(deviceId);
-      } catch (_) {
-        // keep the previous list rather than emptying the map on one blip
-      }
+  Future<void> _loadFix() async {
+    try {
+      final fix = await _locationService.getCurrentFix();
+      if (fix != null) _onFix(fix);
+    } catch (_) {
+      // No fix (denied, disabled, or timed out). The map still draws, and
+      // the India-default fallback below still gives the user something.
     }
-    if (fix != null) {
-      try {
-        here = await widget.supabaseService.hazardAt(fix.lat, fix.lng);
-      } catch (_) {
-        here = const [];
-      }
-    }
+  }
 
+  void _onFix(LocationFix fix) {
     if (!mounted) return;
-    setState(() {
-      _peers = peers;
-      _communityShelters = shelters;
-      _hazardsHere = here;
-    });
+    setState(() => _fix = fix);
+    _centreOnFix();
+    unawaited(_loadHazardsHere());
+  }
+
+  /// The camera only follows the FIRST fix. After that the user owns the
+  /// view — silently yanking the map back while someone is panning around
+  /// looking for a way out would be worse than a slightly stale centre.
+  void _centreOnFix() {
+    final fix = _fix;
+    if (!_mapReady || fix == null || _centredOnFix) return;
+    _centredOnFix = true;
+    _mapController.move(LatLng(fix.lat, fix.lng), 14);
+  }
+
+  Future<void> _loadSafePoints() async {
+    try {
+      final points = await widget.supabaseService.fetchSafePoints();
+      if (mounted) setState(() => _safePoints = points);
+    } catch (_) {
+      // keep whatever was cached rather than blanking the map
+    }
+  }
+
+  Future<void> _loadHazards() async {
+    try {
+      final zones = await widget.supabaseService.fetchHazardZones();
+      if (!mounted) return;
+      setState(() {
+        _hazards = zones;
+        _applyZoneActive();
+      });
+    } catch (_) {
+      // same — a failed refresh must not erase a good previous answer
+    }
+  }
+
+  Future<void> _loadHazardsHere() async {
+    final fix = _fix;
+    if (fix == null) return;
+    try {
+      final here = await widget.supabaseService.hazardAt(fix.lat, fix.lng);
+      if (mounted) setState(() => _hazardsHere = here);
+    } catch (_) {
+      // leave the banner as-is
+    }
+  }
+
+  /// The parts that change while the screen is open. Each runs
+  /// concurrently and is independently guarded: peer awareness failing
+  /// must not also wipe the shelter list, and neither should hold up a
+  /// redraw of the other.
+  Future<void> _refreshLive() async {
+    // Keep trying for a position if we still don't have one — location
+    // services can be off when the screen opens and switched on a moment
+    // later, and without this the map would sit at the country view until
+    // the user happened to leave the tab and come back.
+    if (_fix == null) unawaited(_loadFix());
+
+    final deviceId = widget.deviceId;
+    if (deviceId == null) return;
+    await Future.wait([
+      _loadPeers(deviceId),
+      _loadCommunityShelters(deviceId),
+      _loadHazardsHere(),
+    ]);
+  }
+
+  Future<void> _loadPeers(String deviceId) async {
+    try {
+      final peers = await widget.supabaseService.fetchNearbyPeers(deviceId);
+      if (mounted) setState(() => _peers = peers);
+    } catch (_) {
+      if (mounted) setState(() => _peers = const []);
+    }
+  }
+
+  Future<void> _loadCommunityShelters(String deviceId) async {
+    try {
+      final shelters = await widget.supabaseService.fetchNearbyShelters(deviceId);
+      if (mounted) setState(() => _communityShelters = shelters);
+    } catch (_) {
+      // keep the previous list rather than emptying the map on one blip
+    }
   }
 
   double _distanceM(LocationFix from, double lat, double lng) {
@@ -165,8 +227,6 @@ class _MapTabState extends State<MapTab> {
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) return const Center(child: CircularProgressIndicator());
-
     final center = _fix != null ? LatLng(_fix!.lat, _fix!.lng) : const LatLng(20.5937, 78.9629);
     final sorted = [..._safePoints]
       ..sort((a, b) {
@@ -183,7 +243,29 @@ class _MapTabState extends State<MapTab> {
           )
         else if (_zoneActive)
           _banner('Active flood-risk zone: ${widget.zone}', const Color(0xFFE2603F)),
-        if (_fix != null && !_fix!.isGpsQuality)
+        if (_fix == null)
+          Container(
+            width: double.infinity,
+            color: Colors.white12,
+            padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 16),
+            child: const Row(
+              children: [
+                SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white38),
+                ),
+                SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Finding your location — the map is showing the whole country until then.',
+                    style: TextStyle(color: Colors.white54, fontSize: 12),
+                  ),
+                ),
+              ],
+            ),
+          )
+        else if (!_fix!.isGpsQuality)
           Container(
             width: double.infinity,
             color: Colors.white12,
@@ -208,7 +290,19 @@ class _MapTabState extends State<MapTab> {
         Expanded(
           flex: 3,
           child: FlutterMap(
-            options: MapOptions(initialCenter: center, initialZoom: _fix != null ? 14 : 5),
+            mapController: _mapController,
+            options: MapOptions(
+              initialCenter: center,
+              initialZoom: _fix != null ? 14 : 5,
+              // A fix that arrives after the map is built has to be moved
+              // to through the controller — initialCenter only applies on
+              // the very first build. Calling move() before the map is
+              // attached throws, hence the ready flag.
+              onMapReady: () {
+                _mapReady = true;
+                _centreOnFix();
+              },
+            ),
             children: [
               TileLayer(
                 urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',

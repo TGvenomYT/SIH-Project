@@ -129,6 +129,28 @@ no visible cause. It found 8 real ghosts in the live DB on first run,
 including the two leftover Android-emulator rows still carrying Mountain
 View coordinates from the 2026-09-04 incident.
 
+### Fixed — the map tab was slow to load (user-reported)
+Three causes, one of them introduced by this same day's work:
+- The rewrite above had made the load path **sequential** — `await` a GPS
+  fix, *then* fetch the layers — where it used to be one `Future.wait`.
+  Since `getCurrentPosition`'s 8s `timeLimit` throws rather than returning
+  null, a phone without a quick fix paid the full 8s and only then started
+  the network round trips. Restored to fully concurrent, with each result
+  applied as it arrives.
+- **Nothing rendered until everything finished.** The map needs neither a
+  fix nor a round trip to start drawing; it now draws immediately (India
+  default plus an honest "finding your location" strip) and the camera
+  moves to the first real fix via a `MapController`.
+- **Every tab switch rebuilt the map from scratch** — the nav mounts only
+  the selected tab — so re-entering repeated the whole sequence. The last
+  fix and last fetched layers now survive on the long-lived service and
+  location helper, so a revisit paints instantly and refreshes behind it.
+Also added `getLastKnownPosition()` for an instant camera target (map
+only; an SOS still waits for a real fix) and a retry so a location service
+switched on after the screen opens is picked up on the next refresh.
+Verified on the emulator: painted ~2s after opening the tab even on a cold
+start with location switched off.
+
 ### Fixed — a stale cached device id could strand a phone permanently
 `ensureDeviceRow()` trusted its cached `fl_device_id` forever. RLS makes
 an update to a row this session doesn't own a silent no-op, not an error,
