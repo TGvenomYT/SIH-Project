@@ -486,6 +486,22 @@ including the worst case of a cold start with location services switched
 off entirely. Turning location on while the tab is open recovers on the
 next 45s refresh.
 
+### Why the map might show no nearby victims
+
+Peer awareness is gated server-side, and the gate changed on 2026-09-06
+(see `project/db/README.md`). To see anyone you must be **in an armed
+risk zone**, and either anchored within ~200m for 10+ minutes or the
+subject of an open incident of your own. The people you'd see must be
+stalled (20+ min without touch or motion), **not charging**, within 150m,
+and in the same zone.
+
+Two practical notes for testing: an emulator normally reports itself as
+charging, so it will never appear as a peer to anyone; and the seeded
+demo devices sit in Chennai (Zone B, ~13.018/80.230), so a test device
+placed anywhere else is hundreds of km outside the 150m radius.
+
+The map now says so explicitly instead of just showing nothing.
+
 ### Tests
 
 `flutter test` **passes** (9 tests). `test/outbox_test.dart` covers

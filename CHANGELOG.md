@@ -129,6 +129,26 @@ no visible cause. It found 8 real ghosts in the live DB on first run,
 including the two leftover Android-emulator rows still carrying Mountain
 View coordinates from the 2026-09-04 incident.
 
+### Fixed — nobody could ever see nearby victims (user-reported)
+The peer gate shipped a day earlier required the *caller* to be stalled —
+20 minutes with no touch and no motion — before showing them anyone. Two
+measurements against three stalled devices 20–60m away: a real awake
+victim saw **0**; the same account, after one PATCH writing its own
+`last_touch_at`/`last_motion_at` (ordinary columns its owner may update),
+saw **14**. It blocked every genuine user and stopped no attacker.
+
+Replaced with presence rather than stillness: you may see stalled
+neighbours if your device has been anchored within ~200m for 10+ minutes,
+or if you are yourself the subject of an open incident — so a victim who
+has just pressed SOS sees who else is stranded immediately. The anchor is
+maintained solely by a trigger that recomputes it from real movement and
+discards client writes, so unlike the timestamps it replaces, a device
+cannot assert presence, only demonstrate it. Verified: a client writing
+`anchor_since = now() - 99 minutes` still reads an anchor age of 0 and
+still sees nothing. Residual scraping risk documented in
+`project/db/README.md` rather than papered over. The map also now states
+when it found nobody, instead of looking broken.
+
 ### Fixed — the map tab was slow to load (user-reported)
 Three causes, one of them introduced by this same day's work:
 - The rewrite above had made the load path **sequential** — `await` a GPS

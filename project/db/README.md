@@ -279,3 +279,49 @@ checked in — they created and deleted real rows, including one genuine
 cluster incident their test devices triggered. If you rebuild them, place
 test devices far from the seeded demo coordinates and use fewer than
 three, or Layer 1 will correctly raise a cluster on your test data.
+
+---
+
+## 2026-09-06 — peer visibility: presence, not stillness
+
+`migrations/2026-09-06_peer-visibility-gate.sql`. **This replaces the gate
+shipped the day before, which was wrong in both directions.**
+
+`fl_nearby_stalled_peers` required the *caller* to be stalled (no touch,
+no motion, 20 minutes) before showing them anyone. Measured against three
+stalled devices 20–60m away:
+
+| caller | peers seen |
+| --- | --- |
+| a real, awake victim looking at the map | **0** |
+| the same account after one PATCH writing its own `last_touch_at`/`last_motion_at` | **14** |
+
+A victim reading the map is by definition touching their phone, so they
+were shown nothing, ever — and `last_touch_at`/`last_motion_at` are
+ordinary columns on a row the device owner may update, so the gate cost an
+attacker a single request. Pure cost to the people it was for, none to the
+people it was against.
+
+**The rule now:** you may see stalled neighbours if your device has been
+anchored within ~200m for 10+ minutes, **or** if you are yourself the
+subject of an open incident (so someone who just pressed SOS doesn't wait
+ten minutes to learn three people are stranded in the same building).
+
+The difference that matters: `anchor_lat/anchor_lng/anchor_since` are
+maintained **only** by the `fl_devices_touch_unarchive()` trigger, which
+recomputes them from the row's real movement and discards whatever the
+client sent. A device cannot assert presence, only demonstrate it by
+staying put. Verified: a client writing `anchor_since = now() - 99
+minutes` still reads back an anchor age of 0 and still sees no peers.
+
+**Residual risk, stated rather than hidden:** anonymous sign-up is open,
+so a determined attacker can farm accounts and sweep slowly. What keeps
+that low-value is the shape of the answer — 55m grid, 25m distance
+buckets, no identifiers, capped at 20, and only inside a zone an authority
+has declared an active flood risk. The control that would actually close
+it is per-IP rate limiting at the edge, which Postgres cannot see.
+
+**When testing:** peers must be stalled (20+ min, no touch/motion) AND
+not charging — `fl_stalled_devices` excludes charging phones, and an
+emulator usually reports itself as charging, so an emulator will not
+appear as a peer to anyone.

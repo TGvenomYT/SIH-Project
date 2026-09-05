@@ -275,15 +275,21 @@ class _MapTabState extends State<MapTab> {
               style: TextStyle(color: Colors.white54, fontSize: 12),
             ),
           ),
-        if (_peers.isNotEmpty)
+        // Peer awareness only runs inside an armed zone, so say what the
+        // screen is doing when it finds nobody — an empty map with no
+        // explanation reads as broken, which is exactly how this looked
+        // before the visibility gate was fixed.
+        if (_zoneActive || _peers.isNotEmpty)
           Container(
             width: double.infinity,
             color: Colors.white10,
             padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 16),
             child: Text(
-              '${_peers.length} other ${_peers.length == 1 ? 'person is' : 'people are'} stuck within '
-              '${_peers.map((p) => p.distanceM).reduce(math.max)} m of you. '
-              'Positions are approximate and anonymous.',
+              _peers.isEmpty
+                  ? 'No one else within 150 m has been still long enough to show up here yet.'
+                  : '${_peers.length} other ${_peers.length == 1 ? 'person is' : 'people are'} stuck within '
+                      '${_peers.map((p) => p.distanceM).reduce(math.max)} m of you. '
+                      'Positions are approximate and anonymous.',
               style: const TextStyle(color: Colors.white70, fontSize: 12),
             ),
           ),
