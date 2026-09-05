@@ -73,14 +73,25 @@ class SupabaseService {
     final nowIso = DateTime.now().toUtc().toIso8601String();
 
     if (deviceId != null) {
-      await client.from('fl_devices').update({
+      // .select() so we can tell "updated my row" from "updated nothing".
+      // RLS makes an update to a row this session doesn't own a silent
+      // no-op, not an error, so without this check a phone whose cached
+      // id no longer matches its session (anonymous session rotated, app
+      // data restored onto a different install, row deleted server-side)
+      // would keep pointing at a device row it can't touch: telemetry
+      // silently stops updating, and every "what's near me" RPC — which
+      // authenticates by device ownership — starts failing with "not your
+      // device" forever. Found on-device 2026-09-05 while testing the
+      // shelter tab against the public API.
+      final updated = await client.from('fl_devices').update({
         'zone': zone,
         'lat': lat,
         'lng': lng,
         'last_touch_at': nowIso,
         'last_motion_at': nowIso,
-      }).eq('id', deviceId);
-      return deviceId;
+      }).eq('id', deviceId).select('id');
+      if ((updated as List).isNotEmpty) return deviceId;
+      await prefs.remove(_deviceIdKey); // stale — fall through and mint a fresh row
     }
 
     final inserted = await client

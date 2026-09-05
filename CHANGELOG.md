@@ -129,7 +129,22 @@ no visible cause. It found 8 real ghosts in the live DB on first run,
 including the two leftover Android-emulator rows still carrying Mountain
 View coordinates from the 2026-09-04 incident.
 
+### Fixed — a stale cached device id could strand a phone permanently
+`ensureDeviceRow()` trusted its cached `fl_device_id` forever. RLS makes
+an update to a row this session doesn't own a silent no-op, not an error,
+so a phone whose cached id stopped matching its session kept pointing at a
+row it couldn't touch: telemetry silently stopped, and every
+ownership-authenticated RPC failed with "not your device" for good. Now
+verified per update, with a fresh row minted when the cached one is
+stale. Found by running the app on a real emulator against the public
+API, not by any test.
+
 ### Verified
+- On a real Android emulator against **safesphere.me**: shelter tab
+  renders, offering a home writes the right row (label/zone/position/note),
+  the availability chips appear, the hazard banner reads the live zone,
+  and recovery from a deleted device row was proved by deleting it
+  mid-session.
 - 30/30 live assertions against safesphere.me on the victim path
   (anonymous sessions, real HTTP, obscured-then-revealed coordinates,
   every ownership guard) and 12/12 on the officer path (footprint save,

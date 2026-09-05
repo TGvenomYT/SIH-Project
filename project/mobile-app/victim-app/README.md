@@ -441,6 +441,19 @@ the real name, exact position and any note, to that requester only. All of
 that is enforced in `fl_nearby_shelters` server-side — the app is never
 handed a precise position it isn't entitled to, so it cannot leak one.
 
+### On-device verification found one more bug (fixed)
+
+`ensureDeviceRow()` used to trust its locally cached `fl_device_id`
+forever. Because RLS turns an update to someone else's row into a silent
+no-op rather than an error, a phone whose cached id no longer matches its
+session — anonymous session rotated, app data restored onto another
+install, row deleted server-side — kept pointing at a device row it could
+not touch: telemetry silently stopped updating, and every "what's near
+me" RPC (which authenticates by device ownership) failed with "not your
+device" indefinitely. It now checks whether the update actually matched a
+row and mints a fresh one if not. Verified on the emulator by deleting
+the row out from under a running install.
+
 ### Tests
 
 `flutter test` **passes** (9 tests). `test/outbox_test.dart` covers
