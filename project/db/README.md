@@ -201,3 +201,81 @@ threshold) — bigger scope, would need new authority-facing UI similar to
 
 Applied via the same `scp` + `ssh myserver` + `docker exec supabase-db
 psql` pattern as above, wrapped in `begin; ... commit;`.
+
+---
+
+## 2026-09-05 — hazard geometry, density gating, ghost cleanup, peers, community shelters
+
+Applied live in two idempotent migrations, kept as files this time rather
+than folded straight into `schema.sql`:
+
+- `migrations/2026-09-05_hazard-density-ghost.sql`
+- `migrations/2026-09-05_peers-and-community-shelters.sql`
+
+Both are additive only (new columns, tables, functions; no destructive
+DDL) and safe to re-run — they were re-applied twice during development
+without incident. `schema.sql` remains the description of the original
+build; **read the migrations too before writing new app code**, since the
+function bodies for `fl_detect_stillness_clusters` and
+`fl_stalled_devices` were replaced there.
+
+### What changed
+
+| Object | Change |
+| --- | --- |
+| `fl_risk_zones` | `+ geojson jsonb`, `+ window_start_ist`, `+ window_end_ist` |
+| `fl_devices` | `+ archived_at`; trigger replaced by `fl_devices_touch_unarchive` |
+| `fl_incidents` | `+ density_flagged boolean` |
+| new tables | `fl_community_shelters`, `fl_shelter_requests` |
+| new functions | `fl_in_ist_window`, `fl_point_in_ring/_polygon/_geojson`, `fl_hazard_zones`, `fl_hazard_at`, `fl_open_incident_hazards`, `fl_archive_ghost_devices`, `fl_ghost_device_count`, `fl_nearby_stalled_peers`, `fl_register_shelter`, `fl_set_shelter_status`, `fl_nearby_shelters`, `fl_request_shelter`, `fl_cancel_shelter_request`, `fl_respond_shelter_request`, `fl_my_shelter_requests` |
+| replaced | `fl_stalled_devices` (skips archived), `fl_detect_stillness_clusters` (density gating) |
+
+### Three things worth not re-deriving
+
+**1. A "give me what's near lat/lng" RPC is a location oracle.** With a
+public anon key and anonymous sign-in, anyone can sweep a coordinate grid
+and map every stalled victim and every private home offering shelter in a
+disaster area. Same class as the `fl_profiles` leak fixed 2026-09-04, and
+worse in consequence. Every nearby-lookup here is anchored server-side
+instead: the caller passes **their own device id**, ownership is checked
+against `auth.uid()`, and the origin is that device's stored position.
+`fl_nearby_stalled_peers` additionally requires the caller to be stalled
+in an armed zone, so a fresh anonymous session sees nothing at all.
+**Any future "nearby X" RPC must follow this shape.**
+
+**2. `RETURNS TABLE` output names shadow table columns in plpgsql.**
+`fl_nearby_shelters` created fine and then failed at runtime with
+`column reference "id" is ambiguous` — caught by live E2E, invisible to
+a create-time smoke test. Fixed with `#variable_conflict use_column`.
+Watch for this in any new `RETURNS TABLE` function whose output names
+match the columns it selects.
+
+**3. Don't gate detection on convenience features.** Two of the new
+features were specified in a way that would have narrowed what Layer 1
+can see, and were built differently on purpose:
+- the hazard **window** scopes the map overlay, not zone arming;
+- **density** marks a cluster ambiguous (check-in gate) rather than
+  suppressing it, because a flooded apartment block and a bus stand are
+  indistinguishable from device signals alone.
+Similarly, `fl_archive_ghost_devices` keys off `updated_at` (heartbeat),
+never `last_touch_at` (real human interaction) — archiving on the latter
+would delete exactly the unconscious victims the system exists to find —
+and never touches a device tied to an open incident. It is also
+officer-gated: it is SECURITY DEFINER and archiving suppresses detection,
+so it must not be callable by an anonymous session.
+
+### Verifying after a change
+
+`fl_archive_ghost_devices` is called from the dashboard's "Device
+hygiene" panel by an officer, deliberately **not** from the 25s
+background poll — it would otherwise silently archive seeded demo devices
+mid-presentation. Any real heartbeat un-archives a device automatically,
+so it is reversible.
+
+Test scripts used for the live verification (30 victim-path + 12
+officer-path assertions, run against safesphere.me with real HTTP and
+real anonymous/officer sessions, cleaning up after themselves) are not
+checked in — they created and deleted real rows, including one genuine
+cluster incident their test devices triggered. If you rebuild them, place
+test devices far from the seeded demo coordinates and use fewer than
+three, or Layer 1 will correctly raise a cluster on your test data.

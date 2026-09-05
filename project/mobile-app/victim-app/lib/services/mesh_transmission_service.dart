@@ -37,11 +37,25 @@ class MeshTransmissionService implements TransmissionService {
 
   static const _serviceId = 'com.flatlinemesh.safesphere.mesh';
   static const _strategy = Strategy.P2P_CLUSTER;
-  static const _relayTtl = 5;
+  // 7 hops: the ideation's "up to 7 hops" figure. Each hop is a real
+  // radio link (BLE discovery, then BT/WiFi transfer), so this is a
+  // ceiling on how far a packet can travel, not a promise it will — most
+  // packets die long before 7 for want of a next peer, which is exactly
+  // why undelivered relays now also go into the local outbox below.
+  static const _relayTtl = 7;
 
   final Set<String> _connectedEndpoints = {};
   final Set<String> _seenIncidentIds = {};
   bool _running = false;
+
+  /// Called when this device accepted someone else's packet but couldn't
+  /// deliver it (no connectivity here either). Wired to the local outbox
+  /// in SupabaseService, which keeps retrying it in the background — the
+  /// "fire and forget" half of the relay: the carrier keeps carrying,
+  /// rather than the packet's survival depending on a peer being in range
+  /// at that exact instant. Set after construction to keep the mesh
+  /// service free of any dependency on the queue.
+  void Function(Map<String, dynamic> packet, int hopCount)? onUndeliverableRelay;
 
   /// Number of currently-connected mesh peers — surfaced in the UI so the
   /// mesh isn't an invisible black box (see StatusChip usage in home_screen).
@@ -165,12 +179,19 @@ class MeshTransmissionService implements TransmissionService {
       // This relay device has no connectivity either — keep the chain going.
     }
 
-    if (!deliveredHere && ttl > 0) {
-      final rebroadcast = utf8.encode(jsonEncode({...packet, 'hop_count': hopCount, 'ttl': ttl}));
-      for (final peer in _connectedEndpoints) {
-        if (peer == fromEndpointId) continue; // don't bounce it straight back
-        unawaited(_nearby.sendBytesPayload(peer, rebroadcast));
+    if (!deliveredHere) {
+      if (ttl > 0) {
+        final rebroadcast = utf8.encode(jsonEncode({...packet, 'hop_count': hopCount, 'ttl': ttl}));
+        for (final peer in _connectedEndpoints) {
+          if (peer == fromEndpointId) continue; // don't bounce it straight back
+          unawaited(_nearby.sendBytesPayload(peer, rebroadcast));
+        }
       }
+      // Carry it too, whatever the TTL says. Rebroadcasting only helps if
+      // a better-connected peer is in range RIGHT NOW; holding it means
+      // this device delivers it the moment its own signal returns, which
+      // in a flood is the far more likely of the two.
+      onUndeliverableRelay?.call(packet, hopCount);
     }
   }
 
@@ -220,10 +241,14 @@ class MeshTransmissionService implements TransmissionService {
       for (final peer in _connectedEndpoints) {
         await _nearby.sendBytesPayload(peer, packet);
       }
-      // Optimistic — the live Realtime subscription in SosTab/BystanderTab
-      // picks up the real status once some relay device actually delivers
-      // it; this just tells the UI "it physically left the device."
-      return IncidentStatus(id: id, status: 'new');
+      // The bytes physically left this device, but no server has seen the
+      // incident yet — say exactly that. Returning status 'new' here (as
+      // this did originally) told the UI and the outbox that the report
+      // was delivered, so the queue dropped it and the screen said "Sent.
+      // Waiting for a responder", when in reality nothing beyond a
+      // Bluetooth peer had it. serverConfirmed:false keeps it queued and
+      // keeps the screen honest.
+      return IncidentStatus.meshHandoff(id);
     }
   }
 

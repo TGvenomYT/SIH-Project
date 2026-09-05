@@ -5,7 +5,7 @@ import '../services/location_service.dart';
 import '../services/supabase_service.dart';
 import '../theme/app_theme.dart';
 
-enum _Stage { form, sending, sent, error }
+enum _Stage { form, sending, sent, queued, error }
 
 /// Anyone nearby can report a victim who can't act at all — no login beyond
 /// the same anonymous session the app already has. Chip set matches
@@ -50,8 +50,16 @@ class _BystanderTabState extends State<BystanderTab> {
     setState(() => _stage = _Stage.sending);
     _pendingId ??= const Uuid().v4();
     try {
-      final fix = await _locationService.getCurrentFix();
-      await widget.supabaseService.transmission.reportIncident(
+      LocationFix? fix;
+      try {
+        fix = await _locationService.getCurrentFix();
+      } catch (_) {
+        fix = null; // a missing fix must never block the report
+      }
+      // Queued, exactly like an SOS: a bystander standing in the same dead
+      // spot as the victim they're reporting is the normal case, not the
+      // exception (see outbox_service.dart).
+      final status = await widget.supabaseService.outbox.enqueueReport(
         id: _pendingId!,
         source: 'bystander',
         lat: fix?.lat ?? 20.5937,
@@ -62,7 +70,11 @@ class _BystanderTabState extends State<BystanderTab> {
         note: _noteController.text.trim().isEmpty ? null : _noteController.text.trim(),
       );
       if (!mounted) return;
-      setState(() => _stage = _Stage.sent);
+      // null = no route out yet. It is saved and retrying, which is a
+      // different thing from both "sent" and "failed" — show the queued
+      // state rather than an error the reporter might act on by walking
+      // back into danger to re-send.
+      setState(() => _stage = status == null ? _Stage.queued : _Stage.sent);
     } catch (_) {
       if (!mounted) return;
       setState(() => _stage = _Stage.error);
@@ -80,7 +92,8 @@ class _BystanderTabState extends State<BystanderTab> {
 
   @override
   Widget build(BuildContext context) {
-    if (_stage == _Stage.sent) {
+    if (_stage == _Stage.sent || _stage == _Stage.queued) {
+      final queued = _stage == _Stage.queued;
       // LayoutBuilder + scroll-if-needed: same overflow risk confirmed
       // on-device for sos_tab.dart's equivalent confirmation screen in
       // landscape — see its build() for the full explanation.
@@ -95,9 +108,26 @@ class _BystanderTabState extends State<BystanderTab> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(Icons.check_circle_outline, size: 48, color: Colors.white70),
+                      Icon(
+                        queued ? Icons.cloud_sync_outlined : Icons.check_circle_outline,
+                        size: 48,
+                        color: Colors.white70,
+                      ),
                       const SizedBox(height: 12),
-                      const Text('Report sent to responders.', style: TextStyle(color: Colors.white, fontSize: 18)),
+                      Text(
+                        queued ? 'Saved — no signal yet.' : 'Report sent to responders.',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.white, fontSize: 18),
+                      ),
+                      if (queued) ...[
+                        const SizedBox(height: 8),
+                        const Text(
+                          'This report is stored on your phone and is being retried automatically, '
+                          'including through nearby phones. You do not need to send it again.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Colors.white54, fontSize: 13, height: 1.35),
+                        ),
+                      ],
                       const SizedBox(height: 24),
                       ElevatedButton(onPressed: _reset, child: const Text('Report another')),
                     ],

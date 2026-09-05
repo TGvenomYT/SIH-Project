@@ -6,6 +6,155 @@ dates, not always 1:1 with commit timestamps — several work sessions were
 committed together in one batch (noted where relevant). Commit hashes refer
 to `main` in this repo.
 
+## [Unreleased] — 2026-09-05: hazard overlay, community shelters, durable outbox, density + ghost handling
+
+Six of the eight features ideated on the morning of 2026-09-05 were built;
+two were deferred for reasons that are environmental, not design (see
+**Deferred** below). Two of the six were deliberately built differently
+from the way they were specified — both cases where implementing the
+written idea literally would have made the system less safe, spelled out
+under each heading.
+
+### Added — Asynchronous mesh relay, completed (victim-app)
+`lib/services/outbox_service.dart`: a durable, persisted store-and-forward
+queue in front of every send. Before it, a report had three outcomes —
+delivered directly, handed to a connected mesh peer, or **lost**:
+`MeshTransmissionService.reportIncident` rethrew when no peers were in
+range, and the SOS screen turned that into "Status unknown — check your
+connection" while the phone sat on a perfectly good SOS it never retried.
+That is the dying-connection-zone case, which is the case this app exists
+for.
+
+- Retries on exponential backoff (5s → 5min cap, ±20% jitter) until the
+  **server** confirms, surviving app restarts (SharedPreferences).
+- A packet this device relayed but couldn't deliver is now kept and
+  retried here too, instead of dying with the radio link it arrived on.
+- Mesh TTL raised 5 → 7 hops, matching the specified design.
+- `IncidentStatus.serverConfirmed` distinguishes "peers have it" from
+  "the server has it". The mesh path used to return status `'new'` for a
+  handoff, which told both the UI and the queue the report was delivered
+  — the exact fake-checkmark this product refuses to draw. The SOS screen
+  now shows three distinct honest states (sending / relayed via N nearby
+  phones / no signal, queued and retrying, attempt N).
+- Bystander reports go through the same queue, with a "Saved — no signal
+  yet" state instead of an error that might send a reporter back into
+  danger to re-send.
+- 8 unit tests in `test/outbox_test.dart` (fake clock + fake sender, no
+  network): delivery, retry, backoff bounds, mesh-handoff-is-not-delivery,
+  cancel-drops-queued-report, restart persistence, 24h expiry, hop-count
+  carry-through. Also fixed a pre-existing failing widget test (pending
+  timers from the staggered card fade-in).
+
+### Added — Dynamic hazard overlay (schema + dashboard + victim app)
+`fl_risk_zones` gains `geojson` (Polygon/MultiPolygon footprint) plus an
+optional daily IST window. Officers draw a footprint by clicking the map
+(hand-rolled, no Leaflet.draw dependency); both maps render it, dashed and
+faint outside its window. Incidents inside a currently-hot footprint get a
+badge and sort above equally-escalated incidents elsewhere — the
+prioritisation this was asked for.
+
+Point-in-polygon is ray-casting in plain plpgsql (`fl_point_in_geojson`),
+not PostGIS: the extension is available on this box but installing it
+touches a Postgres instance shared with three other live projects, which
+is not a trade worth making on deadline night for one containment test.
+One implementation, in SQL, consumed by both clients through
+`fl_hazard_zones()` / `fl_hazard_at()` / `fl_open_incident_hazards()`.
+
+**Built differently on purpose:** the window scopes the *overlay*, never
+Layer-1 arming. An officer setting "23:00–06:00" to mean "highlight the
+night flood window" has no reason to expect it also blinds victim
+detection at noon.
+
+### Added — Victim-to-victim sync (schema + victim app)
+`fl_nearby_stalled_peers()` shows anonymised neighbours stuck within
+~150m, drawn as circles (never pins — a pin claims precision the server
+deliberately withheld).
+
+**Built differently on purpose:** the obvious shape — an RPC taking a
+lat/lng from the client — is a location oracle for anyone holding the
+public anon key, the same class of hole as the `fl_profiles` leak fixed
+2026-09-04 and worse in consequence. Every lookup is anchored
+server-side instead: the caller passes only their own device id,
+ownership is checked against `auth.uid()`, and the search origin is that
+device's own stored position. It is also mutual — you see peers only if
+you are yourself stalled in an armed zone — which additionally means the
+cheapest attack (spin up an anonymous session and query) returns nothing.
+Coordinates come back snapped to a ~55m grid, distances bucketed to 25m,
+and no identifiers at all.
+
+### Added — Community shelters (schema + victim app + dashboard)
+`fl_community_shelters` + `fl_shelter_requests`, kept separate from
+`fl_safe_points` because those are authority-placed public infrastructure
+and these are private homes. Residents register their home, toggle
+available/full/closed, and receive anonymous asks for space (party size,
+rough distance, note — never who). Approval is what discloses the exact
+address, and only to that requester; until then everyone else sees
+"Community shelter" at a ~220m-snapped position. Approving up to capacity
+flips the shelter to full automatically. New Shelter tab in the victim app;
+officers get a read-only coordination panel and map pins.
+
+In-app polling, not push: FCM keys are still blank (see
+`docs/third-party-apis.md`), and a fake push notification would be worse
+than an honest 20s poll.
+
+### Changed — Public density filtering (schema)
+Clusters of ≥20 stalled devices inside one 150m neighbourhood are marked
+`density_flagged` and routed through the existing check-in gate as
+low-confidence.
+
+**Built differently on purpose:** the idea as written was to *suppress*
+still-detection in dense areas. Implemented literally that would blind the
+system to the single most important case it exists for — a flooded
+apartment block, school or relief queue, which from device signals alone
+looks identical to a crowded bus stand. Suppression there is not noise
+reduction, it is deleting a mass-casualty event. Density is therefore
+treated as an ambiguity signal, exactly as marked buildings already are:
+still raised, still visible, but the humans inside are asked "are you
+safe?" before anyone is dispatched, and the existing escalation timeout
+still catches silence.
+
+### Added — Ghost record cleanup / Pulse-Verify (schema + dashboard)
+`fl_devices.archived_at` + `fl_archive_ghost_devices()`: a device with no
+heartbeat for 4h stops feeding Layer-1 clustering. Two deliberate
+constraints — the heartbeat is `updated_at`, **not** `last_touch_at`
+(which only moves on real human interaction, so archiving on it would
+delete precisely the unconscious victims this system exists to find), and
+a device tied to an open incident is never archived. Any real update from
+the device un-archives it automatically.
+
+Officer-triggered from a "Device hygiene" panel rather than folded into
+the 25s background poll: archiving changes what Layer 1 can see, and doing
+that silently on a timer would quietly drop seeded devices mid-demo with
+no visible cause. It found 8 real ghosts in the live DB on first run,
+including the two leftover Android-emulator rows still carrying Mountain
+View coordinates from the 2026-09-04 incident.
+
+### Verified
+- 30/30 live assertions against safesphere.me on the victim path
+  (anonymous sessions, real HTTP, obscured-then-revealed coordinates,
+  every ownership guard) and 12/12 on the officer path (footprint save,
+  window on/off, incident flagging, ghost count).
+- Density gating proved in a rolled-back transaction: 24 stalled devices →
+  one low-confidence, density-flagged, check-in-gated cluster; the same
+  zone with 4 → high confidence, unflagged. Control included.
+- Two real bugs found by live testing that the SQL smoke test could not
+  see: `fl_nearby_shelters` failing with "column reference id is
+  ambiguous" (RETURNS TABLE output names shadowing table columns — a
+  runtime error, not a creation-time one), and `exact` coming back null
+  instead of false from a LEFT JOIN.
+- All test rows removed afterwards, including a real cluster incident the
+  test devices legitimately triggered — verified back to 32 devices /
+  4 incidents / 0 shelters.
+
+### Deferred (environmental, not design)
+- **`flutter test` in CI.** The self-hosted runner box has no Flutter SDK
+  and no JDK (verified), and pulling a ~3GB Flutter image over that
+  connection on deadline night is a bad trade. The tests themselves exist
+  and pass locally; only the CI wiring is deferred.
+- **Actions runner as a systemd service.** Needs sudo on myserver. The
+  unit file and the three commands are ready in
+  `project/docs/actions-runner.service` and `docs/deployment.md`.
+
 ## [Unreleased] — 2026-09-02 (part C): activity-aware escalation + a deeper Layer-1 bug fix
 
 User feedback on part B, verbatim: *"even after the notification, if

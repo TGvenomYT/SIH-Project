@@ -9,13 +9,17 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       home: ZonePickerScreen(onChosen: (z) => chosen = z),
     ));
+    // The zone cards fade in on a staggered Future.delayed (FadeSlideIn in
+    // app_theme.dart). Without settling them the test ends with pending
+    // timers and fails on that alone, whatever the assertions say.
+    await tester.pumpAndSettle();
 
     expect(find.text('Zone A — Riverside Ward'), findsOneWidget);
     expect(find.text('Zone B — Low-Lying Ward'), findsOneWidget);
     expect(find.text('Zone C — Relief Route Ward'), findsOneWidget);
 
     await tester.tap(find.text('Zone B — Low-Lying Ward'));
-    await tester.pump();
+    await tester.pumpAndSettle();
 
     expect(chosen, 'Zone B — Low-Lying Ward');
   });

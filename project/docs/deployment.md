@@ -203,3 +203,58 @@ private window.** A normal reload can be served by the service worker.
 - **Public IP may not be static.** Doesn't matter while the tunnel is used
   (it makes outbound connections), but any future direct-IP DNS record would
   need dynamic DNS.
+
+---
+
+## Open items (2026-09-05)
+
+### The runner is still not a systemd service
+
+`~/actions-runner` is started with `nohup ./run.sh &`, so it survives an
+SSH disconnect but not a reboot. The unit file is ready at
+`project/docs/actions-runner.service`. It needs sudo, so run these on
+myserver by hand (they are safe to run while the current nohup'd runner is
+alive — stop that one first so two runners don't race for the same job):
+
+```bash
+pkill -f 'actions-runner/bin/Runner.Listener'      # stop the nohup'd one
+sudo cp ~/SIH-Project/project/docs/actions-runner.service \
+        /etc/systemd/system/actions-runner.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now actions-runner
+systemctl status actions-runner --no-pager        # should be active (running)
+```
+
+Verify by pushing a no-op change under `project/website/**` and watching
+the job get picked up, then `sudo reboot` and confirm the runner comes
+back on its own.
+
+### `flutter test` is not wired into CI
+
+The victim app has real unit tests (`project/mobile-app/victim-app/test/`,
+9 passing as of 2026-09-05) but they run **on a developer machine only**.
+The runner box has no Flutter SDK and no JDK — verified, not assumed:
+
+```bash
+ssh myserver 'which flutter dart java'   # -> nothing
+```
+
+Two ways to close this, neither of which was worth doing on deadline
+night:
+
+1. **Containerised job** — add a step running
+   `ghcr.io/cirruslabs/flutter:stable` and `flutter test` inside it. One
+   ~3GB image pull on a connection that already times out `npm install`
+   often enough to need retry logic (see the gotchas above). Cheapest
+   long-term option once the network is not a deadline risk.
+2. **Install the SDK on the box** — ~2GB plus a JDK, on a machine shared
+   with several other live projects. Faster per-run, more to maintain.
+
+Until then, run them before pushing app changes:
+
+```bash
+cd project/mobile-app/victim-app && flutter test
+```
+
+APKs are still built on the Mac and `scp`'d — that part is unchanged, and
+is the same reason CI can't build them either.

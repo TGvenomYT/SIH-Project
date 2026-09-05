@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 
 import '../models/incident.dart';
 import '../services/location_service.dart';
+import '../services/outbox_service.dart';
 import '../services/supabase_service.dart';
 import '../theme/app_theme.dart';
 
@@ -50,6 +51,12 @@ class _SosTabState extends State<SosTab> with SingleTickerProviderStateMixin {
   bool _cancelRequested = false;
   IncidentStatus? _finalStatus;
   RealtimeChannel? _watchChannel;
+  StreamSubscription<OutboxEvent>? _outboxSub;
+
+  /// True once the packet has physically left this device over the mesh
+  /// but no server has acknowledged it yet — a real state this UI used to
+  /// have no way to express.
+  bool _handedToMesh = false;
 
   // Purely visual: a slow breathing pulse behind the idle SOS button so the
   // flagship screen doesn't read as a static image. No effect on any of the
@@ -58,8 +65,41 @@ class _SosTabState extends State<SosTab> with SingleTickerProviderStateMixin {
       AnimationController(vsync: this, duration: const Duration(milliseconds: 1900))..repeat(reverse: true);
 
   @override
+  void initState() {
+    super.initState();
+    _outboxSub = widget.supabaseService.outbox.events.listen(_onOutboxEvent);
+    widget.supabaseService.outbox.pending.addListener(_onQueueChanged);
+  }
+
+  void _onQueueChanged() {
+    if (mounted) setState(() {}); // refresh the attempt counter / queued banner
+  }
+
+  /// The queue is the authority on whether this SOS is still travelling.
+  void _onOutboxEvent(OutboxEvent event) {
+    if (!mounted || event.entry.id != _incidentId) return;
+    switch (event.outcome) {
+      case OutboxOutcome.relayed:
+        setState(() => _handedToMesh = true);
+      case OutboxOutcome.delivered:
+        if (_cancelRequested && event.entry.kind == 'report') return; // the cancel owns the outcome
+        setState(() {
+          _finalStatus = event.status;
+          _phase = SosPhase.settled;
+        });
+      case OutboxOutcome.expired:
+        setState(() {
+          _finalStatus = null;
+          _phase = SosPhase.settled;
+        });
+    }
+  }
+
+  @override
   void dispose() {
     _countdownTimer?.cancel();
+    _outboxSub?.cancel();
+    widget.supabaseService.outbox.pending.removeListener(_onQueueChanged);
     _pulseController.dispose();
     if (_watchChannel != null) {
       widget.supabaseService.client.removeChannel(_watchChannel!);
@@ -78,6 +118,7 @@ class _SosTabState extends State<SosTab> with SingleTickerProviderStateMixin {
       _secondsLeft = _armSeconds;
       _cancelRequested = false;
       _finalStatus = null;
+      _handedToMesh = false;
     });
 
     _countdownTimer = Timer.periodic(const Duration(seconds: 1), (t) {
@@ -126,45 +167,37 @@ class _SosTabState extends State<SosTab> with SingleTickerProviderStateMixin {
       fix = null;
     }
 
-    try {
-      final reportFuture = widget.supabaseService.transmission
-          .reportIncident(
-            id: id,
-            source: 'sos',
-            lat: fix?.lat ?? 20.5937,
-            lng: fix?.lng ?? 78.9629,
-            accuracyM: fix?.accuracyM,
-            zone: widget.zone,
-            deviceId: widget.deviceId,
-          )
-          .timeout(const Duration(seconds: 15));
-      final minDelay = Future<void>.delayed(_relayDelay);
+    // Everything goes through the outbox now: it tries immediately, and
+    // if there's no route out it keeps trying on an exponential backoff
+    // instead of the SOS dying with one failed request (see
+    // outbox_service.dart). A null result means "queued, still trying" —
+    // NOT failed, and never a checkmark.
+    final reportFuture = widget.supabaseService.outbox.enqueueReport(
+      id: id,
+      source: 'sos',
+      lat: fix?.lat ?? 20.5937,
+      lng: fix?.lng ?? 78.9629,
+      accuracyM: fix?.accuracyM,
+      zone: widget.zone,
+      deviceId: widget.deviceId,
+    );
+    final minDelay = Future<void>.delayed(_relayDelay);
 
-      final results = await Future.wait([reportFuture, minDelay.then((_) => null)]);
-      if (!mounted) return;
-      // If a cancel is in flight (or already settled), IT owns the final
-      // state now — this report response was captured before the cancel
-      // may have taken effect server-side and could be stale (this is the
-      // exact race the team flagged: cancel racing the relay). Applying it
-      // anyway could regress the UI from a correct "cancelled" back to a
-      // stale "sent, waiting for acknowledgement".
-      if (_cancelRequested) return;
-      final status = results[0] as IncidentStatus;
-      setState(() {
-        _finalStatus = status;
-        _phase = SosPhase.settled;
-      });
-    } catch (_) {
-      if (!mounted || _cancelRequested) return;
-      // Report failed to confirm (network drop, timeout). The honest state
-      // is "we don't know", not an indefinite spinner — the live realtime
-      // subscription is still watching this id, so if the report actually
-      // landed despite the local error, the UI still catches up.
-      setState(() {
-        _finalStatus = null;
-        _phase = SosPhase.settled;
-      });
-    }
+    final results = await Future.wait([reportFuture, minDelay.then((_) => null)]);
+    if (!mounted) return;
+    // If a cancel is in flight (or already settled), IT owns the final
+    // state now — this report response was captured before the cancel
+    // may have taken effect server-side and could be stale (this is the
+    // exact race the team flagged: cancel racing the relay). Applying it
+    // anyway could regress the UI from a correct "cancelled" back to a
+    // stale "sent, waiting for acknowledgement".
+    if (_cancelRequested) return;
+    final status = results[0];
+    if (status == null) return; // still queued — _buildRelaying shows the real state
+    setState(() {
+      _finalStatus = status;
+      _phase = SosPhase.settled;
+    });
   }
 
   /// Relaying-phase cancel: THE race case. fl_report_incident may already
@@ -174,10 +207,12 @@ class _SosTabState extends State<SosTab> with SingleTickerProviderStateMixin {
   Future<void> _cancelDuringRelay() async {
     setState(() => _cancelRequested = true);
     try {
-      final status = await widget.supabaseService.transmission
-          .cancelIncident(_incidentId!)
-          .timeout(const Duration(seconds: 15));
+      // Queued like the report, so a cancel sent in a dead spot isn't lost
+      // either — and it drops any report of the same id that never made it
+      // off the device (see OutboxService.enqueueCancel).
+      final status = await widget.supabaseService.outbox.enqueueCancel(_incidentId!);
       if (!mounted) return;
+      if (status == null) return; // queued; the outbox event settles the UI
       setState(() {
         _finalStatus = status;
         _phase = SosPhase.settled;
@@ -242,6 +277,22 @@ class _SosTabState extends State<SosTab> with SingleTickerProviderStateMixin {
       children: [
         StatusChip(label: 'Monitoring · ${widget.zone}'),
         const SizedBox(height: 10),
+        // A report queued earlier (this session or a previous run) keeps
+        // being retried in the background — say so, rather than letting
+        // the idle screen imply nothing is pending.
+        ValueListenableBuilder<List<OutboxEntry>>(
+          valueListenable: widget.supabaseService.outbox.pending,
+          builder: (context, queue, _) {
+            final reports = queue.where((e) => e.kind == 'report').length;
+            if (reports == 0) return const SizedBox.shrink();
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: StatusChip(
+                label: '$reports report${reports == 1 ? '' : 's'} still being delivered',
+              ),
+            );
+          },
+        ),
         ValueListenableBuilder<int>(
           valueListenable: widget.supabaseService.transmission.peerCount,
           builder: (context, count, _) => StatusChip(
@@ -332,14 +383,43 @@ class _SosTabState extends State<SosTab> with SingleTickerProviderStateMixin {
   }
 
   Widget _buildRelaying() {
+    // The three genuinely different states this screen used to collapse
+    // into one spinner: in flight, handed to nearby phones, or queued
+    // with no route out at all. A victim staring at this screen deserves
+    // to know which one they're in.
+    final queued = widget.supabaseService.outbox.entryFor(_incidentId ?? '');
+    final peers = widget.supabaseService.transmission.peerCount.value;
+
+    final (String headline, String detail) = switch ((_cancelRequested, _handedToMesh, queued != null)) {
+      (true, _, _) => ('Cancelling…', 'Your cancel is queued until it reaches the network.'),
+      (false, true, _) => (
+          'Relaying via nearby devices…',
+          'Handed to $peers nearby ${peers == 1 ? 'phone' : 'phones'}. It keeps travelling until one of '
+              'them reaches the network — this screen updates when a responder actually receives it.',
+        ),
+      (false, false, true) => (
+          'No signal — still trying',
+          'Your SOS is saved on this phone and is being retried automatically'
+              '${queued!.attempts > 0 ? ' (attempt ${queued.attempts + 1})' : ''}. '
+              'Keep the app open; it will send itself the moment there is any signal or a nearby phone to relay through.',
+        ),
+      _ => ('Relaying SOS…', 'Sending to responders now.'),
+    };
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         const CircularProgressIndicator(color: Color(0xFFD6489A)),
         const SizedBox(height: 16),
-        Text(
-          _cancelRequested ? 'Cancelling…' : 'Relaying SOS…',
-          style: const TextStyle(fontSize: 20, color: Colors.white),
+        Text(headline, textAlign: TextAlign.center, style: const TextStyle(fontSize: 20, color: Colors.white)),
+        const SizedBox(height: 10),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Text(
+            detail,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 13, color: Colors.white60, height: 1.35),
+          ),
         ),
         const SizedBox(height: 24),
         if (!_cancelRequested) _cancelButton(_cancelDuringRelay),

@@ -383,6 +383,73 @@ If you add another `getCurrentFix()` caller, guard it the same way.
 - Check-in notification action buttons are tap-to-open, not inline
   notification actions (simpler and more robust to build correctly under
   deadline — see the reliability note in the CHANGELOG's "part B" entry).
-- **`flutter test` currently fails** (pre-existing, see above) — the
-  `widget_test.dart` zone-picker test hits a `!timersPending` assertion
-  unrelated to any app-logic change. Worth a fresh look before the demo.
+- Push notifications for shelter requests are polling, not FCM — keys are
+  still blank (`docs/third-party-apis.md`). A 20s poll is honest; a fake
+  push would not be.
+- Multi-hop mesh delivery still can't be verified without two physical
+  Android phones; emulators have no real Bluetooth radio. The queue and
+  packet logic around it are unit-tested, the radio path is not.
+
+## 2026-09-05 — outbox, hazard overlay, nearby victims, community shelters
+
+### `lib/services/outbox_service.dart` — nothing is dropped any more
+
+Every send goes through a persisted queue before it goes anywhere else.
+Previously a report had three outcomes: delivered, handed to a mesh peer,
+or **lost** — `MeshTransmissionService.reportIncident` rethrows when no
+peers are in range, and the SOS screen turned that into "Status unknown",
+then never tried again. In a dying-signal zone (the case this app is
+for) that is the likely path, not the edge case.
+
+- Exponential backoff, 5s → 5min cap, ±20% jitter, retried until the
+  **server** confirms. Survives app restart.
+- Safe because `fl_report_incident`/`fl_cancel_incident` are idempotent on
+  the client-generated id — the tenth delivery collapses into the same row
+  as the first.
+- Relayed packets this device couldn't pass on are queued here too, so a
+  carrier keeps carrying instead of the packet dying with one radio link.
+- `IncidentStatus.serverConfirmed` is the important distinction: the mesh
+  path used to return status `'new'` on handoff, which told the UI and the
+  queue it was delivered when only a Bluetooth peer had it. **Do not
+  "simplify" that back.**
+- Not a delivery guarantee. Nothing on a phone with no radio path out can
+  promise delivery — it promises to keep trying and to say which of the
+  two states the user is in.
+
+Three distinct SOS states now, instead of one spinner: sending / relayed
+via N nearby phones, waiting for one to reach the network / no signal,
+saved and retrying (attempt N). The idle screen shows anything still
+queued from a previous run.
+
+### Map tab
+
+- **Hazard overlay**: drawn zone footprints from `fl_hazard_zones()`,
+  shaded by severity, only when hot right now. A banner when the victim's
+  own position is inside one (`fl_hazard_at`).
+- **Nearby victims**: `fl_nearby_stalled_peers()` — anonymised, ~55m-snapped,
+  drawn as circles not pins, and only visible when this phone is itself
+  stalled inside an armed zone (mutual awareness, and it kills the
+  scrape-the-map attack). No identifiers come back at all.
+- Community shelters: circles while obscured, a real pin once approved.
+
+### Shelter tab (new)
+
+Offer your home, toggle available/full/closed, and answer anonymous asks
+for space (party size, rough distance, note — never who). Requesting shows
+a ~220m area and a generic name until the owner accepts; approval reveals
+the real name, exact position and any note, to that requester only. All of
+that is enforced in `fl_nearby_shelters` server-side — the app is never
+handed a precise position it isn't entitled to, so it cannot leak one.
+
+### Tests
+
+`flutter test` **passes** (9 tests). `test/outbox_test.dart` covers
+delivery, retry, backoff bounds, mesh-handoff-is-not-delivery, cancel
+dropping a queued report while still sending the cancel, restart
+persistence, 24h expiry, and hop-count carry-through — all with a fake
+clock and fake sender, no network. The previously-failing zone-picker
+widget test is fixed (it needed `pumpAndSettle` for the staggered card
+fade-in; the assertion failure was pending timers, not app logic).
+
+They are not in CI yet — the runner box has no Flutter SDK. See
+`project/docs/deployment.md`.

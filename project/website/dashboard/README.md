@@ -273,3 +273,43 @@ domain guaranteed to never resolve) — see `landing-page/README.md`.
 All test data (incidents, safe points, ~15 accumulated test officer
 accounts from repeated test runs during this debugging session) has been
 cleaned from the live DB.
+
+## 2026-09-05 — hazard overlay, community shelters, device hygiene
+
+### Hazard footprints (`src/hazards.js`)
+
+A risk zone used to be a bare name. It can now carry a GeoJSON footprint
+and an optional daily IST window:
+
+- **Draw footprint** on a zone row arms the map; click corners (3+), then
+  Save. Hand-rolled rather than adding Leaflet.draw — one gesture doesn't
+  justify a dependency. Esc cancels.
+- Footprints render under the incident markers, shaded by severity, and
+  **dashed and faint outside their window** rather than hidden — an
+  officer needs to see the area exists and is simply not in its hot hours.
+- The window scopes this overlay only. It deliberately does **not** gate
+  Layer-1 arming; `active` is still the one arming switch (see
+  `project/db/README.md`).
+- Incidents inside a currently-hot footprint get an `in <severity> hazard
+  area` badge and sort above equally-escalated incidents elsewhere. The
+  point-in-polygon test runs in SQL (`fl_open_incident_hazards`), one call
+  per refresh — there is deliberately no second implementation in JS to
+  drift out of agreement with the database's.
+
+### Community shelters
+
+Read-only coordination view of homes residents have offered
+(`fl_community_shelters`): sidebar list plus map pins, dimmed when full.
+Officers see real positions; victims only ever get an obscured one until
+the owner accepts them, which is enforced in the RPC, not here. The
+request/approve handshake belongs to the residents — there is deliberately
+no officer action on it.
+
+### Device hygiene
+
+Counts devices with no heartbeat for 4h+ and archives them on an explicit
+click. **Not** part of the 25s background poll on purpose: archiving stops
+a device feeding Layer-1 clustering, and doing that silently on a timer
+would drop seeded demo devices mid-presentation with no visible cause.
+Reversible — any real heartbeat un-archives. Devices tied to an open
+incident are never archived.

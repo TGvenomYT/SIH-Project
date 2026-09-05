@@ -21,6 +21,9 @@ Future<void> main() async {
 
   final supabaseService = SupabaseService();
   await supabaseService.ensureSignedIn();
+  // Anything left undelivered from a previous run gets picked up here,
+  // before any screen is built (see OutboxService).
+  await supabaseService.startOutbox();
 
   final prefs = await SharedPreferences.getInstance();
   final savedZone = prefs.getString(_zoneKey);

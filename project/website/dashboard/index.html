@@ -102,6 +102,26 @@
         </section>
 
         <section class="clusters">
+          <h2>Community shelters</h2>
+          <p class="section-hint">Homes residents have offered during this event. Officers see them for coordination; victims only ever see an approximate area until the owner accepts their request.</p>
+          <div id="community-shelter-list" class="cluster-list">
+            <p class="empty-state">No residents have offered space yet.</p>
+          </div>
+        </section>
+
+        <section class="clusters">
+          <h2>Device hygiene</h2>
+          <p class="section-hint">Phones that stopped sending a heartbeat (destroyed, submerged, out of battery) keep feeding Layer&nbsp;1 a position that may be hours old. Archiving them is manual on purpose, and any device that comes back on its own is un-archived automatically. Devices tied to an open incident are never archived.</p>
+          <div class="zone-row">
+            <div class="zone-row-main">
+              <span class="zone-name">No heartbeat for 4h+</span>
+              <span class="detail"><span id="ghost-count">0</span> device(s)</span>
+            </div>
+            <button id="archive-ghosts-btn" type="button" class="safe-point-btn">Nothing to archive</button>
+          </div>
+        </section>
+
+        <section class="clusters">
           <h2>Shelters &amp; hospitals</h2>
           <div class="safe-point-buttons">
             <button id="add-shelter-btn" type="button" class="safe-point-btn safe-point-btn-shelter">⛺ Add shelter</button>
