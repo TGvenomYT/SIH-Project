@@ -312,3 +312,34 @@ sudo systemctl restart cloudflared
 
 There is no non-interactive sudo on this box, so an agent or script
 cannot do this — it needs a real terminal.
+
+### Keeping the tunnel up (2026-09-06)
+
+Three independent layers now, none of which needs sudo to keep working:
+
+1. **`cloudflared.service` (systemd, enabled)** — the real home. Starts at
+   boot on its own. Still the thing to `sudo systemctl restart` after a
+   config change.
+2. **Lingering enabled for `rathinaswamy`** (`loginctl enable-linger`, no
+   sudo required) — this was the actual root cause of the tunnel dying
+   twice. Processes started outside a service were being SIGTERM'd when
+   the SSH session that spawned them ended; `nohup` did not help and
+   neither did `setsid` (the log said *"Initiating graceful shutdown due
+   to signal terminated"*). With lingering on, the user slice survives
+   logout and so do its processes.
+3. **A watchdog in the user crontab**, every minute:
+   `~/.cloudflared/ensure-tunnel.sh`. It **defers to systemd completely** —
+   if any `cloudflared` is running it exits immediately, so it can never
+   create a second connector alongside the unit. It only acts when nothing
+   at all is serving, which is exactly the hole that left both hostnames
+   down for minutes. `flock` stops two ticks racing; every intervention is
+   timestamped in `~/.cloudflared/watchdog.log`, so an unexplained restart
+   leaves a trail.
+
+The `@reboot` entry sleeps 90s first, so systemd gets first go and the
+watchdog finds the tunnel already up.
+
+**Worth knowing:** a duplicate connector would not actually break
+anything — Cloudflare treats multiple connectors for one tunnel as HA —
+but it makes "which process is serving traffic" ambiguous, which is
+exactly what you don't want at 3am.
