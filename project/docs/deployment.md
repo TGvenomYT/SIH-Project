@@ -268,3 +268,47 @@ is the same reason CI can't build them either.
 | `safesphere-cwc-crawler` | CWC flood-gauge poller (see `project/services/cwc-gauge-crawler/`) | yes (`--restart unless-stopped`) |
 | cloudflared | systemd unit | yes |
 | `~/actions-runner` | CI runner, `nohup ./run.sh` | **no** — still open, see above |
+
+---
+
+## Staging: test.safesphere.me (2026-09-06)
+
+The `feature/2026-09-05-ideation` branch is served at
+**https://test.safesphere.me** so it can be tested before it replaces the
+live dashboard. `main` and safesphere.me are untouched — verified by
+diffing the served bundles (staging has `fl_hazard_zones`, production
+does not).
+
+- Container `sih-website-test` (`nginx:alpine`, port **8093**), serving
+  `~/sih-website-test/dist`, reusing the same `nginx.conf` as production
+  (it is host-agnostic — the HTTPS redirect keys off `X-Forwarded-Proto`).
+- Same tunnel, extra ingress rules. The API is routed on the staging
+  hostname too (`/rest|auth|realtime|storage|functions/v1/*` →
+  `localhost:8005`) so the dashboard calls it **same-origin** and no CORS
+  question arises; `VITE_SUPABASE_URL=https://test.safesphere.me` for that
+  build only.
+- `robots.txt` disallows everything.
+- Built on the Mac and shipped as a tarball (the server has no npm outside
+  containers). APK md5 verified after upload, as always.
+
+**Staging shares production's database.** There is one Supabase instance
+and the `fl_` migrations are already applied to it. This isolates the
+code, not the data: anything acknowledged, armed, or registered on
+test.safesphere.me writes to the same rows the live dashboard shows.
+
+### ⚠️ `kill -HUP` does NOT reload cloudflared — it stops it
+
+Adding the staging ingress rules needed a config reload. `SIGHUP` looked
+like the sudo-free way to do it. It is not: cloudflared 2026.8.3 treats
+SIGHUP as a shutdown signal, the unit logged *"Deactivated successfully"*,
+and **safesphere.me went down** until the process was started again.
+`Restart=on-failure` did not bring it back.
+
+To apply an ingress change, restart the service:
+
+```bash
+sudo systemctl restart cloudflared
+```
+
+There is no non-interactive sudo on this box, so an agent or script
+cannot do this — it needs a real terminal.
