@@ -6,6 +6,261 @@ dates, not always 1:1 with commit timestamps — several work sessions were
 committed together in one batch (noted where relevant). Commit hashes refer
 to `main` in this repo.
 
+## [Unreleased] — 2026-09-06: CWC river gauges arm Layer 1
+
+Stillness detection becomes a standby layer. `fl_risk_zones.active` — the
+switch that decides whether clustering runs in a ward at all — used to be
+flipped by hand, which made the whole false-positive story depend on an
+officer remembering. It can now be driven by the Central Water
+Commission's live flood-forecast feed.
+
+### Added
+- **`project/services/cwc-gauge-crawler/`** — stdlib-only Python, deployed
+  on myserver as `safesphere-cwc-crawler` (`--restart unless-stopped`, so
+  unlike the Actions runner it survives a reboot). Polls
+  `ffs.india-water.gov.in` every 15 minutes; the feed is public,
+  unauthenticated, and `robots.txt` permits it. 140 stations were at or
+  above warning level on first run.
+- **Schema**: `fl_flood_gauges`, `fl_gauge_readings` (append-only),
+  `fl_zone_gauges` (which gauge governs which ward, arming at WARNING or
+  DANGER), and `armed_source`/`auto_armed_at`/`gauge_status_at` on
+  `fl_risk_zones`. All policy lives in SQL — `fl_apply_gauge_arming` — so
+  it can be read and tested without redeploying a scraper.
+- **Dashboard**: live gauge status per zone row, a gauge picker, and an
+  "armed by CWC gauge" / "armed by officer" badge.
+
+### The refusals, each verified in a rolled-back transaction
+A machine may only ever stand down what it armed itself: a ward an officer
+armed stays armed even after its gauge goes normal. Nothing is disarmed on
+stale or missing data — a feed that goes quiet leaves everything as it was,
+because "CWC is down so we stopped looking for victims" is not an
+acceptable failure mode. And stand-down is late: six unbroken hours of
+normal readings, since a falling river does not mean dry streets or that
+anyone trapped has got out.
+
+### Honest limits
+This does **not** make false positives zero. It removes the class where a
+ward that isn't flooding at all raises a cluster. Inside a genuinely
+flooding ward, sleeping households, hotels and hospitals still exist —
+check-in, zone exceptions, night tiering and density flagging remain the
+answer there. CWC's ~200 river-gauge forecast stations also miss urban
+drain flooding, so the manual switch stays and is never overridden.
+
+### Also fixed — the test harness had been lying
+Two "test artifacts" earlier in this work (a shelter approval that
+reported success but stayed pending; a gauge mapping that returned a row
+but never existed) had one real cause: piping `curl` straight into a
+parser inside `$( )`. The parser exits, the connection is torn down, and
+PostgREST rolls the transaction back *after* emitting the response. Both
+suites now capture the response into a variable first. Worth remembering
+before blaming flakiness.
+
+## [Unreleased] — 2026-09-05: hazard overlay, community shelters, durable outbox, density + ghost handling
+
+Six of the eight features ideated on the morning of 2026-09-05 were built;
+two were deferred for reasons that are environmental, not design (see
+**Deferred** below). Two of the six were deliberately built differently
+from the way they were specified — both cases where implementing the
+written idea literally would have made the system less safe, spelled out
+under each heading.
+
+### Added — Asynchronous mesh relay, completed (victim-app)
+`lib/services/outbox_service.dart`: a durable, persisted store-and-forward
+queue in front of every send. Before it, a report had three outcomes —
+delivered directly, handed to a connected mesh peer, or **lost**:
+`MeshTransmissionService.reportIncident` rethrew when no peers were in
+range, and the SOS screen turned that into "Status unknown — check your
+connection" while the phone sat on a perfectly good SOS it never retried.
+That is the dying-connection-zone case, which is the case this app exists
+for.
+
+- Retries on exponential backoff (5s → 5min cap, ±20% jitter) until the
+  **server** confirms, surviving app restarts (SharedPreferences).
+- A packet this device relayed but couldn't deliver is now kept and
+  retried here too, instead of dying with the radio link it arrived on.
+- Mesh TTL raised 5 → 7 hops, matching the specified design.
+- `IncidentStatus.serverConfirmed` distinguishes "peers have it" from
+  "the server has it". The mesh path used to return status `'new'` for a
+  handoff, which told both the UI and the queue the report was delivered
+  — the exact fake-checkmark this product refuses to draw. The SOS screen
+  now shows three distinct honest states (sending / relayed via N nearby
+  phones / no signal, queued and retrying, attempt N).
+- Bystander reports go through the same queue, with a "Saved — no signal
+  yet" state instead of an error that might send a reporter back into
+  danger to re-send.
+- 8 unit tests in `test/outbox_test.dart` (fake clock + fake sender, no
+  network): delivery, retry, backoff bounds, mesh-handoff-is-not-delivery,
+  cancel-drops-queued-report, restart persistence, 24h expiry, hop-count
+  carry-through. Also fixed a pre-existing failing widget test (pending
+  timers from the staggered card fade-in).
+
+### Added — Dynamic hazard overlay (schema + dashboard + victim app)
+`fl_risk_zones` gains `geojson` (Polygon/MultiPolygon footprint) plus an
+optional daily IST window. Officers draw a footprint by clicking the map
+(hand-rolled, no Leaflet.draw dependency); both maps render it, dashed and
+faint outside its window. Incidents inside a currently-hot footprint get a
+badge and sort above equally-escalated incidents elsewhere — the
+prioritisation this was asked for.
+
+Point-in-polygon is ray-casting in plain plpgsql (`fl_point_in_geojson`),
+not PostGIS: the extension is available on this box but installing it
+touches a Postgres instance shared with three other live projects, which
+is not a trade worth making on deadline night for one containment test.
+One implementation, in SQL, consumed by both clients through
+`fl_hazard_zones()` / `fl_hazard_at()` / `fl_open_incident_hazards()`.
+
+**Built differently on purpose:** the window scopes the *overlay*, never
+Layer-1 arming. An officer setting "23:00–06:00" to mean "highlight the
+night flood window" has no reason to expect it also blinds victim
+detection at noon.
+
+### Added — Victim-to-victim sync (schema + victim app)
+`fl_nearby_stalled_peers()` shows anonymised neighbours stuck within
+~150m, drawn as circles (never pins — a pin claims precision the server
+deliberately withheld).
+
+**Built differently on purpose:** the obvious shape — an RPC taking a
+lat/lng from the client — is a location oracle for anyone holding the
+public anon key, the same class of hole as the `fl_profiles` leak fixed
+2026-09-04 and worse in consequence. Every lookup is anchored
+server-side instead: the caller passes only their own device id,
+ownership is checked against `auth.uid()`, and the search origin is that
+device's own stored position. It is also mutual — you see peers only if
+you are yourself stalled in an armed zone — which additionally means the
+cheapest attack (spin up an anonymous session and query) returns nothing.
+Coordinates come back snapped to a ~55m grid, distances bucketed to 25m,
+and no identifiers at all.
+
+### Added — Community shelters (schema + victim app + dashboard)
+`fl_community_shelters` + `fl_shelter_requests`, kept separate from
+`fl_safe_points` because those are authority-placed public infrastructure
+and these are private homes. Residents register their home, toggle
+available/full/closed, and receive anonymous asks for space (party size,
+rough distance, note — never who). Approval is what discloses the exact
+address, and only to that requester; until then everyone else sees
+"Community shelter" at a ~220m-snapped position. Approving up to capacity
+flips the shelter to full automatically. New Shelter tab in the victim app;
+officers get a read-only coordination panel and map pins.
+
+In-app polling, not push: FCM keys are still blank (see
+`docs/third-party-apis.md`), and a fake push notification would be worse
+than an honest 20s poll.
+
+### Changed — Public density filtering (schema)
+Clusters of ≥20 stalled devices inside one 150m neighbourhood are marked
+`density_flagged` and routed through the existing check-in gate as
+low-confidence.
+
+**Built differently on purpose:** the idea as written was to *suppress*
+still-detection in dense areas. Implemented literally that would blind the
+system to the single most important case it exists for — a flooded
+apartment block, school or relief queue, which from device signals alone
+looks identical to a crowded bus stand. Suppression there is not noise
+reduction, it is deleting a mass-casualty event. Density is therefore
+treated as an ambiguity signal, exactly as marked buildings already are:
+still raised, still visible, but the humans inside are asked "are you
+safe?" before anyone is dispatched, and the existing escalation timeout
+still catches silence.
+
+### Added — Ghost record cleanup / Pulse-Verify (schema + dashboard)
+`fl_devices.archived_at` + `fl_archive_ghost_devices()`: a device with no
+heartbeat for 4h stops feeding Layer-1 clustering. Two deliberate
+constraints — the heartbeat is `updated_at`, **not** `last_touch_at`
+(which only moves on real human interaction, so archiving on it would
+delete precisely the unconscious victims this system exists to find), and
+a device tied to an open incident is never archived. Any real update from
+the device un-archives it automatically.
+
+Officer-triggered from a "Device hygiene" panel rather than folded into
+the 25s background poll: archiving changes what Layer 1 can see, and doing
+that silently on a timer would quietly drop seeded devices mid-demo with
+no visible cause. It found 8 real ghosts in the live DB on first run,
+including the two leftover Android-emulator rows still carrying Mountain
+View coordinates from the 2026-09-04 incident.
+
+### Fixed — nobody could ever see nearby victims (user-reported)
+The peer gate shipped a day earlier required the *caller* to be stalled —
+20 minutes with no touch and no motion — before showing them anyone. Two
+measurements against three stalled devices 20–60m away: a real awake
+victim saw **0**; the same account, after one PATCH writing its own
+`last_touch_at`/`last_motion_at` (ordinary columns its owner may update),
+saw **14**. It blocked every genuine user and stopped no attacker.
+
+Replaced with presence rather than stillness: you may see stalled
+neighbours if your device has been anchored within ~200m for 10+ minutes,
+or if you are yourself the subject of an open incident — so a victim who
+has just pressed SOS sees who else is stranded immediately. The anchor is
+maintained solely by a trigger that recomputes it from real movement and
+discards client writes, so unlike the timestamps it replaces, a device
+cannot assert presence, only demonstrate it. Verified: a client writing
+`anchor_since = now() - 99 minutes` still reads an anchor age of 0 and
+still sees nothing. Residual scraping risk documented in
+`project/db/README.md` rather than papered over. The map also now states
+when it found nobody, instead of looking broken.
+
+### Fixed — the map tab was slow to load (user-reported)
+Three causes, one of them introduced by this same day's work:
+- The rewrite above had made the load path **sequential** — `await` a GPS
+  fix, *then* fetch the layers — where it used to be one `Future.wait`.
+  Since `getCurrentPosition`'s 8s `timeLimit` throws rather than returning
+  null, a phone without a quick fix paid the full 8s and only then started
+  the network round trips. Restored to fully concurrent, with each result
+  applied as it arrives.
+- **Nothing rendered until everything finished.** The map needs neither a
+  fix nor a round trip to start drawing; it now draws immediately (India
+  default plus an honest "finding your location" strip) and the camera
+  moves to the first real fix via a `MapController`.
+- **Every tab switch rebuilt the map from scratch** — the nav mounts only
+  the selected tab — so re-entering repeated the whole sequence. The last
+  fix and last fetched layers now survive on the long-lived service and
+  location helper, so a revisit paints instantly and refreshes behind it.
+Also added `getLastKnownPosition()` for an instant camera target (map
+only; an SOS still waits for a real fix) and a retry so a location service
+switched on after the screen opens is picked up on the next refresh.
+Verified on the emulator: painted ~2s after opening the tab even on a cold
+start with location switched off.
+
+### Fixed — a stale cached device id could strand a phone permanently
+`ensureDeviceRow()` trusted its cached `fl_device_id` forever. RLS makes
+an update to a row this session doesn't own a silent no-op, not an error,
+so a phone whose cached id stopped matching its session kept pointing at a
+row it couldn't touch: telemetry silently stopped, and every
+ownership-authenticated RPC failed with "not your device" for good. Now
+verified per update, with a fresh row minted when the cached one is
+stale. Found by running the app on a real emulator against the public
+API, not by any test.
+
+### Verified
+- On a real Android emulator against **safesphere.me**: shelter tab
+  renders, offering a home writes the right row (label/zone/position/note),
+  the availability chips appear, the hazard banner reads the live zone,
+  and recovery from a deleted device row was proved by deleting it
+  mid-session.
+- 30/30 live assertions against safesphere.me on the victim path
+  (anonymous sessions, real HTTP, obscured-then-revealed coordinates,
+  every ownership guard) and 12/12 on the officer path (footprint save,
+  window on/off, incident flagging, ghost count).
+- Density gating proved in a rolled-back transaction: 24 stalled devices →
+  one low-confidence, density-flagged, check-in-gated cluster; the same
+  zone with 4 → high confidence, unflagged. Control included.
+- Two real bugs found by live testing that the SQL smoke test could not
+  see: `fl_nearby_shelters` failing with "column reference id is
+  ambiguous" (RETURNS TABLE output names shadowing table columns — a
+  runtime error, not a creation-time one), and `exact` coming back null
+  instead of false from a LEFT JOIN.
+- All test rows removed afterwards, including a real cluster incident the
+  test devices legitimately triggered — verified back to 32 devices /
+  4 incidents / 0 shelters.
+
+### Deferred (environmental, not design)
+- **`flutter test` in CI.** The self-hosted runner box has no Flutter SDK
+  and no JDK (verified), and pulling a ~3GB Flutter image over that
+  connection on deadline night is a bad trade. The tests themselves exist
+  and pass locally; only the CI wiring is deferred.
+- **Actions runner as a systemd service.** Needs sudo on myserver. The
+  unit file and the three commands are ready in
+  `project/docs/actions-runner.service` and `docs/deployment.md`.
+
 ## [Unreleased] — 2026-09-02 (part C): activity-aware escalation + a deeper Layer-1 bug fix
 
 User feedback on part B, verbatim: *"even after the notification, if

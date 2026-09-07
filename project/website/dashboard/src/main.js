@@ -14,7 +14,7 @@ import {
   subscribeIncidents,
   subscribeIncidentCheckins,
 } from './incidents.js';
-import { fetchRiskZones, setZoneActive, setZoneSeverity, declareZone, subscribeRiskZones } from './riskZones.js';
+import { setZoneActive, setZoneSeverity, declareZone, subscribeRiskZones } from './riskZones.js';
 import {
   fetchSafePoints,
   addSafePoint,
@@ -26,6 +26,23 @@ import {
   escapeAttr,
 } from './safePoints.js';
 import { fetchZoneExceptions, addZoneException, deleteZoneException, subscribeZoneExceptions } from './zoneExceptions.js';
+import {
+  fetchHazardZones,
+  setZoneGeometry,
+  setZoneWindow,
+  fetchOpenIncidentHazards,
+  fetchGhostDeviceCount,
+  archiveGhostDevices,
+} from './hazards.js';
+import { fetchCommunityShelters, subscribeCommunityShelters } from './communityShelters.js';
+import { geoJsonOuterRings, ringToGeoJsonPolygon } from './geo.js';
+import {
+  fetchZoneGaugeStatus,
+  fetchGaugeCatalog,
+  addZoneGauge,
+  removeZoneGauge,
+  subscribeGaugeReadings,
+} from './gauges.js';
 
 const COLORS = {
   sos: '#d6489a',
@@ -262,11 +279,24 @@ function startApp() {
   const markersLayer = L.layerGroup().addTo(map);
   const safePointsLayer = L.layerGroup().addTo(map);
   const exceptionsLayer = L.layerGroup().addTo(map);
+  // Hazard footprints sit UNDER the incident markers — they're context for
+  // reading the dots, never something that should cover one up.
+  const hazardLayer = L.layerGroup().addTo(map);
+  const communityLayer = L.layerGroup().addTo(map);
+  const draftLayer = L.layerGroup().addTo(map);
+  hazardLayer.setZIndex?.(200);
 
   let latestIncidents = [];
   let latestZones = [];
+  let latestHazards = [];
   let latestCheckins = [];
   let latestExceptions = [];
+  let latestCommunityShelters = [];
+  let incidentHazards = new Map();
+  // While drawing a zone footprint: { zone, points: [[lat,lng], ...] }.
+  let hazardDraft = null;
+  let latestGaugeStatus = [];
+  let gaugeCatalog = [];
   let mapFitted = false;
   let placementMode = null;
   // Cards are re-rendered from scratch on every poll/realtime refresh (full
@@ -276,6 +306,8 @@ function startApp() {
   // that render instantly. Resets naturally next login since startApp()
   // re-runs fresh (see stopApp()/handleSession()).
   let firstIncidentRender = true;
+
+  const HAZARD_COLORS = { severe: '#ef5b5b', warning: '#e2934a', watch: '#e2c24a' };
 
   function fixQuality(accuracyM) {
     if (accuracyM == null) return 'unknown';
@@ -303,6 +335,57 @@ function startApp() {
     markersLayer.clearLayers();
     safePointsLayer.clearLayers();
     exceptionsLayer.clearLayers();
+    hazardLayer.clearLayers();
+    communityLayer.clearLayers();
+
+    // Drawn flood footprints. A zone that is armed but outside its own
+    // time window is drawn dashed and faint rather than hidden — an
+    // officer needs to see that the area exists and is simply not in its
+    // hot hours, not wonder where it went.
+    for (const zone of latestHazards) {
+      const rings = geoJsonOuterRings(zone.geojson);
+      if (!rings.length) continue;
+      const color = HAZARD_COLORS[zone.severity] ?? HAZARD_COLORS.watch;
+      const hot = zone.hazard_now;
+      for (const ring of rings) {
+        L.polygon(ring, {
+          color,
+          weight: hot ? 2 : 1,
+          opacity: hot ? 0.95 : 0.5,
+          dashArray: hot ? null : '5,6',
+          fillColor: color,
+          fillOpacity: hot ? 0.14 : 0.05,
+        })
+          .addTo(hazardLayer)
+          .bindPopup(
+            `<b>${escapeHtml(zone.zone)}</b><br>${escapeHtml(zone.severity)} &middot; ` +
+              `${hot ? '<b style="color:#ef5b5b">hazard active now</b>' : 'outside its active window'}` +
+              (zone.window_start_ist
+                ? `<br>window ${escapeHtml(String(zone.window_start_ist))}–${escapeHtml(String(zone.window_end_ist))} IST`
+                : '')
+          );
+      }
+    }
+
+    // Residents' own homes. Officers see the real position (they are
+    // coordinating a response); victims only ever get an obscured one
+    // until the owner accepts them — that split is enforced server-side
+    // in fl_nearby_shelters, not here.
+    for (const shelter of latestCommunityShelters) {
+      const icon = L.divIcon({
+        className: '',
+        html: `<div class="safe-point-pin safe-point-community${shelter.status === 'busy' ? ' community-busy' : ''}">🏠</div>`,
+        iconSize: [26, 26],
+        iconAnchor: [13, 13],
+      });
+      L.marker([shelter.lat, shelter.lng], { icon })
+        .addTo(communityLayer)
+        .bindPopup(
+          `<b>${escapeHtml(shelter.label)}</b><br>resident-offered shelter &middot; ${escapeHtml(shelter.status)}` +
+            (shelter.capacity ? `<br>capacity ${shelter.capacity}` : '') +
+            (shelter.contact_note ? `<br>${escapeHtml(shelter.contact_note)}` : '')
+        );
+    }
 
     for (const ex of latestExceptions) {
       L.circle([ex.lat, ex.lng], {
@@ -364,7 +447,9 @@ function startApp() {
     // set it via fl_report_incident's p_zone param) — must be escaped, not
     // interpolated raw, or a malicious "victim" report becomes stored XSS
     // against every officer viewing this popup.
+    const hazard = incidentHazards.get(inc.id);
     return `<b>${SOURCE_LABEL[inc.source]}</b>${inc.confidence === 'low' ? ' <i>(low confidence)</i>' : ''}<br>` +
+      (hazard ? `<b style="color:#ef5b5b">inside an active ${escapeHtml(hazard.severity)} hazard area</b><br>` : '') +
       `${escapeHtml(inc.zone ?? '')}<br>${inc.lat.toFixed(5)}, ${inc.lng.toFixed(5)}<br>` +
       `±${Math.round(inc.accuracy_m ?? 0)}m (${fixQuality(inc.accuracy_m)})<br>` +
       `<b>${STATUS_LABEL[inc.status]}</b>` +
@@ -384,6 +469,19 @@ function startApp() {
     const next = NEXT_ACTION[inc.status];
     const escBadge = inc.escalation_level > 0 ? `<span class="badge-esc">escalated x${inc.escalation_level}</span>` : '';
     const confBadge = inc.confidence === 'low' ? `<span class="badge-low">low confidence</span>` : '';
+    // Inside a drawn, currently-active flood footprint — the whole point
+    // of the hazard overlay is that this incident outranks an identical
+    // one on dry ground.
+    const hazard = incidentHazards.get(inc.id);
+    const hazardBadge = hazard ? `<span class="badge-hazard">in ${escapeHtml(hazard.severity)} hazard area</span>` : '';
+    // A cluster big enough to look like an ordinary crowd. It is NOT
+    // suppressed (a flooded apartment block looks exactly like a bus
+    // stand from device signals alone) — it is routed through the same
+    // check-in gate a marked building uses, and labelled so an officer
+    // reads it as ambiguous rather than weak.
+    const densityNote = inc.density_flagged
+      ? `<div class="detail">crowd-sized group (${inc.member_device_ids?.length ?? 0} devices) &middot; verifying by check-in before dispatch</div>`
+      : '';
     const cancelNote = inc.cancel_requested_at && inc.status !== 'cancelled'
       ? `<div class="cancel-note">Victim attempted to cancel at ${new Date(inc.cancel_requested_at).toLocaleTimeString()}</div>`
       : '';
@@ -404,10 +502,11 @@ function startApp() {
     const cardAnim = animate ? ' card-enter' : '';
     const style = animate ? ` style="--enter-i: ${idx}"` : '';
     return `<div class="cluster-card card-${inc.source}${inc.confidence === 'low' ? ' card-low' : ''}${cardAnim}"${style}>
-      <div class="zone">${SOURCE_LABEL[inc.source]} — ${escapeHtml(inc.zone ?? 'unknown zone')} ${escBadge}${confBadge}</div>
+      <div class="zone">${SOURCE_LABEL[inc.source]} — ${escapeHtml(inc.zone ?? 'unknown zone')} ${escBadge}${confBadge}${hazardBadge}</div>
       <div class="detail">${coords} &middot; ±${Math.round(inc.accuracy_m ?? 0)}m (${fixQuality(inc.accuracy_m)})</div>
       ${inc.note ? `<div class="note">&ldquo;${escapeHtml(inc.note)}&rdquo;</div>` : ''}
       ${meshNote}
+      ${densityNote}
       ${checkinNote}
       ${cancelNote}
       <div class="card-footer">
@@ -431,9 +530,19 @@ function startApp() {
   }
 
   function renderSidebar(incidents) {
+    // Ordering: escalation first (unchanged), then whether the incident
+    // sits inside an active hazard footprint — that is exactly the
+    // "prioritise residents in active hazard zones over other callers"
+    // the overlay exists for — then most recent.
+    const inHazard = (i) => (incidentHazards.has(i.id) ? 1 : 0);
     const active = incidents
       .filter((i) => !['resolved', 'cancelled'].includes(i.status))
-      .sort((a, b) => (b.escalation_level - a.escalation_level) || (new Date(b.reported_at) - new Date(a.reported_at)));
+      .sort(
+        (a, b) =>
+          b.escalation_level - a.escalation_level ||
+          inHazard(b) - inHazard(a) ||
+          new Date(b.reported_at) - new Date(a.reported_at)
+      );
 
     const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
     const resolved = incidents
@@ -497,6 +606,7 @@ function startApp() {
 
   // ── Risk zones ──
   function riskZoneRowHtml(z) {
+    const hasFootprint = Boolean(z.geojson);
     // escapeHtml() is safe for the text-node <span> below but NOT for the
     // data-zone="..." attributes — it doesn't escape quotes, so a zone name
     // containing `" onmouseover="...` would break out of the attribute.
@@ -514,15 +624,228 @@ function startApp() {
         <option value="warning" ${z.severity === 'warning' ? 'selected' : ''}>warning (needs 4+ devices)</option>
         <option value="severe" ${z.severity === 'severe' ? 'selected' : ''}>severe (needs 3+ devices)</option>
       </select>
+      ${gaugeBlockHtml(z)}
+      <div class="zone-hazard-row">
+        <button type="button" class="zone-draw" data-zone="${escapeAttr(z.zone)}">${hasFootprint ? 'Redraw' : 'Draw'} footprint</button>
+        ${hasFootprint ? `<button type="button" class="zone-clear" data-zone="${escapeAttr(z.zone)}">Clear</button>` : ''}
+        ${hasFootprint && z.hazard_now ? '<span class="badge-hazard">hazard live</span>' : ''}
+        <label class="zone-window">
+          <input type="time" class="zone-window-start" data-zone="${escapeAttr(z.zone)}" value="${timeValue(z.window_start_ist)}" />
+          <span>–</span>
+          <input type="time" class="zone-window-end" data-zone="${escapeAttr(z.zone)}" value="${timeValue(z.window_end_ist)}" />
+          <span>IST</span>
+        </label>
+      </div>
     </div>`;
   }
 
+  // '23:00:00' -> '23:00' for <input type="time">; blank means "always".
+  function timeValue(t) {
+    return t ? String(t).slice(0, 5) : '';
+  }
+
+  // ── CWC river gauges ──
+  // A ward mapped to a gauge arms itself from live Central Water
+  // Commission data, so stillness detection stands by until water is
+  // actually rising rather than waiting for someone to remember. The
+  // machine may only ever stand down what it armed itself — an officer's
+  // switch is never undone automatically, which is why provenance is
+  // shown here rather than hidden.
+  function gaugeBlockHtml(z) {
+    const rows = latestGaugeStatus.filter((g) => g.zone === z.zone);
+    const provenance =
+      z.active && z.armed_source === 'gauge'
+        ? '<span class="badge-gauge">armed by CWC gauge</span>'
+        : z.active
+          ? '<span class="badge-manual">armed by officer</span>'
+          : '';
+
+    const gaugeLines = rows.length
+      ? rows
+          .map((g) => {
+            const status = g.status ?? 'no reading yet';
+            const cls =
+              g.status === 'DANGER' || g.status === 'EXTREME'
+                ? 'gauge-danger'
+                : g.status === 'WARNING'
+                  ? 'gauge-warning'
+                  : 'gauge-normal';
+            const label = g.gauge_name ? `${g.gauge_name} (${g.station_code})` : g.station_code;
+            const seen = g.observed_at ? new Date(g.observed_at).toLocaleTimeString() : 'never';
+            return `<div class="gauge-line">
+              <span class="gauge-dot ${g.stale ? 'gauge-stale' : cls}"></span>
+              <span class="gauge-name">${escapeHtml(label)}</span>
+              <span class="detail">${escapeHtml(String(status))}${
+              g.trend && g.trend !== 'UNKNOWN' ? ` &middot; ${escapeHtml(g.trend.toLowerCase())}` : ''
+            }${g.value != null ? ` &middot; ${g.value} m` : ''} &middot; arms at ${escapeHtml(g.arm_on)}</span>
+              <span class="detail">${g.stale ? 'stale — ignored' : `seen ${seen}`}</span>
+              <button type="button" class="gauge-remove" data-zone="${escapeAttr(g.zone)}" data-station="${escapeAttr(
+                g.station_code
+              )}">×</button>
+            </div>`;
+          })
+          .join('')
+      : '<div class="detail">No river gauge mapped — this ward is armed by hand only.</div>';
+
+    const options = gaugeCatalog
+      .map(
+        (g) =>
+          `<option value="${escapeAttr(g.station_code)}">${escapeHtml(
+            g.name ? `${g.name} (${g.station_code})` : g.station_code
+          )}</option>`
+      )
+      .join('');
+
+    return `<div class="zone-gauges">
+      <div class="zone-gauges-head">CWC river gauges ${provenance}</div>
+      ${gaugeLines}
+      <div class="gauge-add">
+        <select class="gauge-select" data-zone="${escapeAttr(z.zone)}">
+          <option value="">Add a gauge…</option>${options}
+        </select>
+        <select class="gauge-armon" data-zone="${escapeAttr(z.zone)}">
+          <option value="WARNING">arm at warning</option>
+          <option value="DANGER">arm at danger</option>
+        </select>
+        <button type="button" class="gauge-add-btn" data-zone="${escapeAttr(z.zone)}">Add</button>
+      </div>
+    </div>`;
+  }
+
+  async function loadGauges() {
+    [latestGaugeStatus, gaugeCatalog] = await Promise.all([fetchZoneGaugeStatus(), fetchGaugeCatalog()]);
+  }
+
   async function loadAndRenderRiskZones() {
-    latestZones = await fetchRiskZones();
+    // fl_hazard_zones() returns everything the plain zone list did, plus
+    // the drawn footprint and whether it is hot right now — one source of
+    // truth for the sidebar and the map overlay both.
+    [latestHazards] = await Promise.all([fetchHazardZones(), loadGauges()]);
+    latestZones = latestHazards;
     document.getElementById('risk-zone-list').innerHTML = latestZones.length
       ? latestZones.map(riskZoneRowHtml).join('')
       : '<p class="empty-state">No zones declared yet.</p>';
+    renderMap(latestIncidents, latestSafePoints);
   }
+
+  // ── Drawing a hazard footprint ──
+  // Hand-rolled rather than pulling in Leaflet.draw: this needs exactly
+  // one gesture (click corners, save), and the CSP-free dependency budget
+  // on a deadline is better spent elsewhere.
+  function startHazardDraft(zone) {
+    setPlacementMode(null);
+    hazardDraft = { zone, points: [] };
+    renderHazardDraft();
+  }
+
+  function cancelHazardDraft() {
+    hazardDraft = null;
+    renderHazardDraft();
+  }
+
+  function renderHazardDraft() {
+    draftLayer.clearLayers();
+    const hint = document.getElementById('placement-hint');
+    const mapEl = document.getElementById('map');
+
+    if (!hazardDraft) {
+      mapEl.classList.remove('placement-armed');
+      hint.classList.add('hidden');
+      hint.innerHTML = '';
+      return;
+    }
+
+    mapEl.classList.add('placement-armed');
+    const pts = hazardDraft.points;
+    if (pts.length >= 3) {
+      L.polygon(pts, { color: '#7c5cff', weight: 2, fillOpacity: 0.12, dashArray: '4,4' }).addTo(draftLayer);
+    } else if (pts.length === 2) {
+      L.polyline(pts, { color: '#7c5cff', weight: 2, dashArray: '4,4' }).addTo(draftLayer);
+    }
+    for (const pt of pts) {
+      L.circleMarker(pt, { radius: 4, color: '#7c5cff', fillColor: '#7c5cff', fillOpacity: 1 }).addTo(draftLayer);
+    }
+
+    hint.innerHTML =
+      `Drawing the flood footprint for <b>${escapeHtml(hazardDraft.zone)}</b> — click the map to add corners ` +
+      `(${pts.length} placed, 3 needed). ` +
+      `<button type="button" id="hazard-save" ${pts.length < 3 ? 'disabled' : ''}>Save footprint</button> ` +
+      `<button type="button" id="hazard-cancel">Cancel</button>`;
+    hint.classList.remove('hidden');
+
+    document.getElementById('hazard-cancel').addEventListener('click', cancelHazardDraft);
+    const saveBtn = document.getElementById('hazard-save');
+    if (saveBtn) {
+      saveBtn.addEventListener('click', async () => {
+        saveBtn.disabled = true;
+        const { zone, points } = hazardDraft;
+        try {
+          await setZoneGeometry(zone, ringToGeoJsonPolygon(points));
+          cancelHazardDraft();
+          await loadAndRenderRiskZones();
+          showToast(`Footprint saved for ${escapeHtml(zone)}`, 'default');
+        } catch (err) {
+          console.error(err);
+          alert('Could not save the footprint — check the console.');
+          saveBtn.disabled = false;
+        }
+      });
+    }
+  }
+
+  document.getElementById('risk-zone-list').addEventListener('click', async (e) => {
+    const drawBtn = e.target.closest('.zone-draw');
+    if (drawBtn) {
+      startHazardDraft(drawBtn.dataset.zone);
+      return;
+    }
+    const addGaugeBtn = e.target.closest('.gauge-add-btn');
+    if (addGaugeBtn) {
+      const zone = addGaugeBtn.dataset.zone;
+      const row = addGaugeBtn.closest('.zone-gauges');
+      const station = row.querySelector('.gauge-select').value;
+      const armOn = row.querySelector('.gauge-armon').value;
+      if (!station) return;
+      addGaugeBtn.disabled = true;
+      try {
+        await addZoneGauge(zone, station, armOn);
+        await loadAndRenderRiskZones();
+        showToast(`${station} now governs ${escapeHtml(zone)}`, 'default');
+      } catch (err) {
+        console.error(err);
+        alert('Could not map that gauge — check the console (it may already be mapped).');
+        addGaugeBtn.disabled = false;
+      }
+      return;
+    }
+
+    const removeGaugeBtn = e.target.closest('.gauge-remove');
+    if (removeGaugeBtn) {
+      removeGaugeBtn.disabled = true;
+      try {
+        await removeZoneGauge(removeGaugeBtn.dataset.zone, removeGaugeBtn.dataset.station);
+        await loadAndRenderRiskZones();
+      } catch (err) {
+        console.error(err);
+        alert('Could not remove that gauge — check the console.');
+        removeGaugeBtn.disabled = false;
+      }
+      return;
+    }
+
+    const clearBtn = e.target.closest('.zone-clear');
+    if (clearBtn) {
+      clearBtn.disabled = true;
+      try {
+        await setZoneGeometry(clearBtn.dataset.zone, null);
+        await loadAndRenderRiskZones();
+      } catch (err) {
+        console.error(err);
+        alert('Could not clear the footprint — check the console.');
+        clearBtn.disabled = false;
+      }
+    }
+  });
 
   // ── Building exceptions (LOOPHOLE FIX, 2026-09-02, part B) ──
   // Marking a building here does NOT turn off Layer-1 detection there —
@@ -577,6 +900,24 @@ function startApp() {
         console.error(err);
         alert('Could not update severity — check the console.');
       }
+    } else if (
+      e.target.classList.contains('zone-window-start') ||
+      e.target.classList.contains('zone-window-end')
+    ) {
+      const zone = e.target.dataset.zone;
+      const row = e.target.closest('.zone-row');
+      const start = row.querySelector('.zone-window-start').value;
+      const end = row.querySelector('.zone-window-end').value;
+      // Both or neither: half a window is meaningless, and silently
+      // treating it as "always on" would be a surprise either way.
+      if ((start && !end) || (!start && end)) return;
+      try {
+        await setZoneWindow(zone, start, end);
+        await loadAndRenderRiskZones();
+      } catch (err) {
+        console.error(err);
+        alert('Could not update the hazard window — check the console.');
+      }
     }
   });
 
@@ -622,7 +963,9 @@ function startApp() {
     setPlacementMode(placementMode === 'exception' ? null : 'exception');
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && placementMode) setPlacementMode(null);
+    if (e.key !== 'Escape') return;
+    if (hazardDraft) cancelHazardDraft();
+    else if (placementMode) setPlacementMode(null);
   });
 
   function exceptionFormHtml(lat, lng) {
@@ -662,6 +1005,11 @@ function startApp() {
   }
 
   map.on('click', (event) => {
+    if (hazardDraft) {
+      hazardDraft.points.push([event.latlng.lat, event.latlng.lng]);
+      renderHazardDraft();
+      return;
+    }
     if (!placementMode) return;
     const type = placementMode;
     const { lat, lng } = event.latlng;
@@ -752,6 +1100,51 @@ function startApp() {
     }
   });
 
+  // ── Community shelters (resident-offered) ──
+  async function loadAndRenderCommunityShelters() {
+    latestCommunityShelters = await fetchCommunityShelters();
+    const listEl = document.getElementById('community-shelter-list');
+    listEl.innerHTML = latestCommunityShelters.length
+      ? latestCommunityShelters
+          .map(
+            (s) => `<div class="zone-row">
+              <div class="zone-row-main">
+                <span class="zone-name">🏠 ${escapeHtml(s.label)}</span>
+                <span class="detail">${escapeHtml(s.zone ?? 'zone not set')} &middot; ${escapeHtml(s.status)}${
+              s.capacity ? ` &middot; capacity ${s.capacity}` : ''
+            }</span>
+              </div>
+            </div>`
+          )
+          .join('')
+      : '<p class="empty-state">No residents have offered space yet.</p>';
+    renderMap(latestIncidents, latestSafePoints);
+  }
+
+  // ── Ghost devices (Pulse-Verify) ──
+  async function refreshGhostCount() {
+    const count = await fetchGhostDeviceCount();
+    document.getElementById('ghost-count').textContent = count;
+    const btn = document.getElementById('archive-ghosts-btn');
+    btn.disabled = count === 0;
+    btn.textContent = count === 0 ? 'Nothing to archive' : `Archive ${count} stale device${count === 1 ? '' : 's'}`;
+  }
+
+  document.getElementById('archive-ghosts-btn').addEventListener('click', async () => {
+    const btn = document.getElementById('archive-ghosts-btn');
+    btn.disabled = true;
+    try {
+      const archived = await archiveGhostDevices();
+      showToast(`Archived ${archived} device${archived === 1 ? '' : 's'} with no recent heartbeat`, 'default');
+      await refreshGhostCount();
+      await loadAndRenderIncidents();
+    } catch (err) {
+      console.error(err);
+      alert('Could not archive — check the console.');
+      btn.disabled = false;
+    }
+  });
+
   let latestSafePoints = [];
   async function loadAndRenderSafePoints() {
     latestSafePoints = await fetchSafePoints();
@@ -769,11 +1162,16 @@ function startApp() {
   let incidentsFetchSeq = 0;
   async function loadAndRenderIncidents() {
     const seq = ++incidentsFetchSeq;
-    const [incidents, checkins] = await Promise.all([fetchIncidents(), fetchIncidentCheckins()]);
+    const [incidents, checkins, hazards] = await Promise.all([
+      fetchIncidents(),
+      fetchIncidentCheckins(),
+      fetchOpenIncidentHazards(),
+    ]);
     if (seq !== incidentsFetchSeq) return; // a newer fetch has since started — ours is stale
     notifyIncidentChanges(latestIncidents, incidents);
     latestIncidents = incidents;
     latestCheckins = checkins;
+    incidentHazards = hazards;
     renderSidebar(latestIncidents);
     renderMap(latestIncidents, latestSafePoints);
   }
@@ -807,11 +1205,73 @@ function startApp() {
   loadAndRenderSafePoints();
   loadAndRenderRiskZones();
   loadAndRenderZoneExceptions();
+  loadAndRenderCommunityShelters();
+  refreshGhostCount();
 
+  activeChannels.push(subscribeCommunityShelters(() => loadAndRenderCommunityShelters()));
+  // The crawler writes readings every 15 minutes; reflect an auto-arm as
+  // soon as it lands rather than on the next manual refresh.
+  activeChannels.push(subscribeGaugeReadings(() => loadAndRenderRiskZones()));
   activeChannels.push(subscribeIncidents(() => loadAndRenderIncidents()));
   activeChannels.push(subscribeIncidentCheckins(() => loadAndRenderIncidents()));
   activeChannels.push(subscribeSafePoints(() => loadAndRenderSafePoints()));
   activeChannels.push(subscribeRiskZones(() => loadAndRenderRiskZones()));
   activeChannels.push(subscribeZoneExceptions(() => loadAndRenderZoneExceptions()));
   activePollId = startBackgroundPolling(() => loadAndRenderIncidents());
+}
+
+/* ── Sidebar panel tabs ───────────────────────────────────────────────────
+   Pure view state: no data logic hangs off this, so switching panels can
+   never affect what is loaded, subscribed to, or rendered. */
+{
+  const panels = {
+    'panel-tab-live': document.getElementById('panel-live'),
+    'panel-tab-setup': document.getElementById('panel-setup'),
+  };
+  const tabs = Object.keys(panels)
+    .map((id) => document.getElementById(id))
+    .filter(Boolean);
+
+  function selectPanel(activeTab) {
+    for (const tab of tabs) {
+      const isActive = tab === activeTab;
+      const panel = panels[tab.id];
+      tab.classList.toggle('is-active', isActive);
+      tab.setAttribute('aria-selected', String(isActive));
+      if (panel) panel.classList.toggle('hidden', !isActive);
+    }
+    // No map.invalidateSize() needed here: the map element already has a
+    // ResizeObserver (see initMap) that catches the box change on the
+    // narrow stacked layout.
+  }
+
+  for (const tab of tabs) {
+    tab.addEventListener('click', () => selectPanel(tab));
+  }
+}
+
+/* ── Connection status ────────────────────────────────────────────────────
+   Reports only what the browser actually knows: whether it has a network
+   connection at all. It deliberately does not guess at "slow" or claim the
+   data is fresh — an unearned "live" indicator on a disaster tool is worse
+   than none, because it invites an officer to trust a stale queue. */
+{
+  const banner = document.getElementById('conn-banner');
+  const text = document.getElementById('conn-text');
+
+  function renderConnection() {
+    if (!banner || !text) return;
+    if (navigator.onLine) {
+      banner.classList.add('hidden');
+      banner.classList.remove('is-offline');
+      return;
+    }
+    banner.classList.remove('hidden');
+    banner.classList.add('is-offline');
+    text.textContent = 'Offline — incident list is not updating';
+  }
+
+  window.addEventListener('online', renderConnection);
+  window.addEventListener('offline', renderConnection);
+  renderConnection();
 }

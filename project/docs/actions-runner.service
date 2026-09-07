@@ -1,0 +1,26 @@
+# GitHub Actions self-hosted runner for SafeSphere website deploys.
+#
+# The runner is currently started with `nohup ./run.sh &` from an SSH
+# session, so it survives a disconnect but NOT a reboot. This unit fixes
+# that. It needs sudo, so it has to be installed by hand — see
+# docs/deployment.md.
+[Unit]
+Description=GitHub Actions runner (safesphere)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=rathinaswamy
+WorkingDirectory=/home/rathinaswamy/actions-runner
+ExecStart=/home/rathinaswamy/actions-runner/run.sh
+# The runner exits cleanly when GitHub asks it to update itself; restart
+# always, so a self-update doesn't silently leave the box with no runner.
+Restart=always
+RestartSec=10
+KillMode=process
+KillSignal=SIGTERM
+TimeoutStopSec=5min
+
+[Install]
+WantedBy=multi-user.target

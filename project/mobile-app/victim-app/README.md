@@ -383,6 +383,134 @@ If you add another `getCurrentFix()` caller, guard it the same way.
 - Check-in notification action buttons are tap-to-open, not inline
   notification actions (simpler and more robust to build correctly under
   deadline — see the reliability note in the CHANGELOG's "part B" entry).
-- **`flutter test` currently fails** (pre-existing, see above) — the
-  `widget_test.dart` zone-picker test hits a `!timersPending` assertion
-  unrelated to any app-logic change. Worth a fresh look before the demo.
+- Push notifications for shelter requests are polling, not FCM — keys are
+  still blank (`docs/third-party-apis.md`). A 20s poll is honest; a fake
+  push would not be.
+- Multi-hop mesh delivery still can't be verified without two physical
+  Android phones; emulators have no real Bluetooth radio. The queue and
+  packet logic around it are unit-tested, the radio path is not.
+
+## 2026-09-05 — outbox, hazard overlay, nearby victims, community shelters
+
+### `lib/services/outbox_service.dart` — nothing is dropped any more
+
+Every send goes through a persisted queue before it goes anywhere else.
+Previously a report had three outcomes: delivered, handed to a mesh peer,
+or **lost** — `MeshTransmissionService.reportIncident` rethrows when no
+peers are in range, and the SOS screen turned that into "Status unknown",
+then never tried again. In a dying-signal zone (the case this app is
+for) that is the likely path, not the edge case.
+
+- Exponential backoff, 5s → 5min cap, ±20% jitter, retried until the
+  **server** confirms. Survives app restart.
+- Safe because `fl_report_incident`/`fl_cancel_incident` are idempotent on
+  the client-generated id — the tenth delivery collapses into the same row
+  as the first.
+- Relayed packets this device couldn't pass on are queued here too, so a
+  carrier keeps carrying instead of the packet dying with one radio link.
+- `IncidentStatus.serverConfirmed` is the important distinction: the mesh
+  path used to return status `'new'` on handoff, which told the UI and the
+  queue it was delivered when only a Bluetooth peer had it. **Do not
+  "simplify" that back.**
+- Not a delivery guarantee. Nothing on a phone with no radio path out can
+  promise delivery — it promises to keep trying and to say which of the
+  two states the user is in.
+
+Three distinct SOS states now, instead of one spinner: sending / relayed
+via N nearby phones, waiting for one to reach the network / no signal,
+saved and retrying (attempt N). The idle screen shows anything still
+queued from a previous run.
+
+### Map tab
+
+- **Hazard overlay**: drawn zone footprints from `fl_hazard_zones()`,
+  shaded by severity, only when hot right now. A banner when the victim's
+  own position is inside one (`fl_hazard_at`).
+- **Nearby victims**: `fl_nearby_stalled_peers()` — anonymised, ~55m-snapped,
+  drawn as circles not pins, and only visible when this phone is itself
+  stalled inside an armed zone (mutual awareness, and it kills the
+  scrape-the-map attack). No identifiers come back at all.
+- Community shelters: circles while obscured, a real pin once approved.
+
+### Shelter tab (new)
+
+Offer your home, toggle available/full/closed, and answer anonymous asks
+for space (party size, rough distance, note — never who). Requesting shows
+a ~220m area and a generic name until the owner accepts; approval reveals
+the real name, exact position and any note, to that requester only. All of
+that is enforced in `fl_nearby_shelters` server-side — the app is never
+handed a precise position it isn't entitled to, so it cannot leak one.
+
+### On-device verification found one more bug (fixed)
+
+`ensureDeviceRow()` used to trust its locally cached `fl_device_id`
+forever. Because RLS turns an update to someone else's row into a silent
+no-op rather than an error, a phone whose cached id no longer matches its
+session — anonymous session rotated, app data restored onto another
+install, row deleted server-side — kept pointing at a device row it could
+not touch: telemetry silently stopped updating, and every "what's near
+me" RPC (which authenticates by device ownership) failed with "not your
+device" indefinitely. It now checks whether the update actually matched a
+row and mints a fresh one if not. Verified on the emulator by deleting
+the row out from under a running install.
+
+### Map loading
+
+The map tab never blocks on a spinner. Three things used to make it slow,
+and all three are fixed:
+
+1. **A GPS lock was awaited before the network fetches**, so the wait was
+   the *sum* of the two rather than the longer of them — and
+   `getCurrentPosition`'s 8s `timeLimit` **throws**, so a phone with no
+   quick fix paid the full 8s before anything at all was drawn.
+   Everything now runs concurrently and each result lands as it arrives.
+2. **Nothing rendered until all of it finished.** The map itself needs
+   neither a fix nor a round trip to start drawing, so it draws
+   immediately — at the India default with an honest "finding your
+   location" strip if there's no fix yet, and the camera moves to the
+   first real fix through a `MapController` (only the first, after that
+   the user owns the view).
+3. **Every tab switch rebuilt it from scratch.** The nav uses an
+   `AnimatedSwitcher`, so only the selected tab is mounted and re-entering
+   the map re-did the whole sequence. The last fix (`LocationService.lastFix`,
+   shared across screens) and the last fetched layers
+   (`SupabaseService.cachedSafePoints/cachedHazardZones`) now survive the
+   rebuild, so a revisit paints instantly and refreshes behind the scenes.
+
+Also: `Geolocator.getLastKnownPosition()` gives the map somewhere real to
+point within milliseconds while a precise fix is still coming. It is used
+**only** for the map camera — an SOS always waits for a real fix.
+
+Measured on the emulator: map fully painted ~2s after opening the tab,
+including the worst case of a cold start with location services switched
+off entirely. Turning location on while the tab is open recovers on the
+next 45s refresh.
+
+### Why the map might show no nearby victims
+
+Peer awareness is gated server-side, and the gate changed on 2026-09-06
+(see `project/db/README.md`). To see anyone you must be **in an armed
+risk zone**, and either anchored within ~200m for 10+ minutes or the
+subject of an open incident of your own. The people you'd see must be
+stalled (20+ min without touch or motion), **not charging**, within 150m,
+and in the same zone.
+
+Two practical notes for testing: an emulator normally reports itself as
+charging, so it will never appear as a peer to anyone; and the seeded
+demo devices sit in Chennai (Zone B, ~13.018/80.230), so a test device
+placed anywhere else is hundreds of km outside the 150m radius.
+
+The map now says so explicitly instead of just showing nothing.
+
+### Tests
+
+`flutter test` **passes** (9 tests). `test/outbox_test.dart` covers
+delivery, retry, backoff bounds, mesh-handoff-is-not-delivery, cancel
+dropping a queued report while still sending the cancel, restart
+persistence, 24h expiry, and hop-count carry-through — all with a fake
+clock and fake sender, no network. The previously-failing zone-picker
+widget test is fixed (it needed `pumpAndSettle` for the staggered card
+fade-in; the assertion failure was pending timers, not app logic).
+
+They are not in CI yet — the runner box has no Flutter SDK. See
+`project/docs/deployment.md`.

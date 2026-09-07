@@ -13,6 +13,39 @@ class LocationFix {
 /// network-based one instead of presenting both the same way (same
 /// principle already established in the POC's web dashboard).
 class LocationService {
+  /// The most recent fix this app has obtained, from any screen.
+  ///
+  /// Tab switches destroy and recreate the map (the nav uses an
+  /// AnimatedSwitcher, so only the selected tab is mounted), and
+  /// re-acquiring a fix from scratch on every visit — up to 8s of blank
+  /// spinner each time — is most of what made the map feel slow.
+  static LocationFix? lastFix;
+
+  /// The position the OS already had, returned effectively instantly.
+  /// Good enough to point the map somewhere real while a precise fix is
+  /// still being acquired; never used for an actual SOS, which always
+  /// waits for [getCurrentFix].
+  Future<LocationFix?> getLastKnownFix() async {
+    try {
+      final permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied || permission == LocationPermission.deniedForever) {
+        return null;
+      }
+      final pos = await Geolocator.getLastKnownPosition();
+      if (pos == null) return null;
+      final fix = LocationFix(
+        lat: pos.latitude,
+        lng: pos.longitude,
+        accuracyM: pos.accuracy,
+        isGpsQuality: pos.accuracy <= 30,
+      );
+      lastFix ??= fix;
+      return fix;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<LocationFix?> getCurrentFix() async {
     var permission = await Geolocator.checkPermission();
     if (permission == LocationPermission.denied) {
@@ -35,6 +68,13 @@ class LocationService {
     // This mirrors poc-dashboard's GPS-vs-network-fix distinction.
     final isGpsQuality = pos.accuracy <= 30;
 
-    return LocationFix(lat: pos.latitude, lng: pos.longitude, accuracyM: pos.accuracy, isGpsQuality: isGpsQuality);
+    final fix = LocationFix(
+      lat: pos.latitude,
+      lng: pos.longitude,
+      accuracyM: pos.accuracy,
+      isGpsQuality: isGpsQuality,
+    );
+    lastFix = fix;
+    return fix;
   }
 }

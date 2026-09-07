@@ -203,3 +203,143 @@ private window.** A normal reload can be served by the service worker.
 - **Public IP may not be static.** Doesn't matter while the tunnel is used
   (it makes outbound connections), but any future direct-IP DNS record would
   need dynamic DNS.
+
+---
+
+## Open items (2026-09-05)
+
+### The runner is still not a systemd service
+
+`~/actions-runner` is started with `nohup ./run.sh &`, so it survives an
+SSH disconnect but not a reboot. The unit file is ready at
+`project/docs/actions-runner.service`. It needs sudo, so run these on
+myserver by hand (they are safe to run while the current nohup'd runner is
+alive — stop that one first so two runners don't race for the same job):
+
+```bash
+pkill -f 'actions-runner/bin/Runner.Listener'      # stop the nohup'd one
+sudo cp ~/SIH-Project/project/docs/actions-runner.service \
+        /etc/systemd/system/actions-runner.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now actions-runner
+systemctl status actions-runner --no-pager        # should be active (running)
+```
+
+Verify by pushing a no-op change under `project/website/**` and watching
+the job get picked up, then `sudo reboot` and confirm the runner comes
+back on its own.
+
+### `flutter test` is not wired into CI
+
+The victim app has real unit tests (`project/mobile-app/victim-app/test/`,
+9 passing as of 2026-09-05) but they run **on a developer machine only**.
+The runner box has no Flutter SDK and no JDK — verified, not assumed:
+
+```bash
+ssh myserver 'which flutter dart java'   # -> nothing
+```
+
+Two ways to close this, neither of which was worth doing on deadline
+night:
+
+1. **Containerised job** — add a step running
+   `ghcr.io/cirruslabs/flutter:stable` and `flutter test` inside it. One
+   ~3GB image pull on a connection that already times out `npm install`
+   often enough to need retry logic (see the gotchas above). Cheapest
+   long-term option once the network is not a deadline risk.
+2. **Install the SDK on the box** — ~2GB plus a JDK, on a machine shared
+   with several other live projects. Faster per-run, more to maintain.
+
+Until then, run them before pushing app changes:
+
+```bash
+cd project/mobile-app/victim-app && flutter test
+```
+
+APKs are still built on the Mac and `scp`'d — that part is unchanged, and
+is the same reason CI can't build them either.
+
+### Services running on myserver
+
+| container | what it is | survives reboot |
+| --- | --- | --- |
+| `sih-website` | static site + dashboard (nginx) | yes |
+| `safesphere-downloads` | APK downloads (nginx) | yes |
+| `safesphere-cwc-crawler` | CWC flood-gauge poller (see `project/services/cwc-gauge-crawler/`) | yes (`--restart unless-stopped`) |
+| cloudflared | systemd unit | yes |
+| `~/actions-runner` | CI runner, `nohup ./run.sh` | **no** — still open, see above |
+
+---
+
+## Staging: test.safesphere.me (2026-09-06)
+
+The `feature/2026-09-05-ideation` branch is served at
+**https://test.safesphere.me** so it can be tested before it replaces the
+live dashboard. `main` and safesphere.me are untouched — verified by
+diffing the served bundles (staging has `fl_hazard_zones`, production
+does not).
+
+- Container `sih-website-test` (`nginx:alpine`, port **8093**), serving
+  `~/sih-website-test/dist`, reusing the same `nginx.conf` as production
+  (it is host-agnostic — the HTTPS redirect keys off `X-Forwarded-Proto`).
+- Same tunnel, extra ingress rules. The API is routed on the staging
+  hostname too (`/rest|auth|realtime|storage|functions/v1/*` →
+  `localhost:8005`) so the dashboard calls it **same-origin** and no CORS
+  question arises; `VITE_SUPABASE_URL=https://test.safesphere.me` for that
+  build only.
+- `robots.txt` disallows everything.
+- Built on the Mac and shipped as a tarball (the server has no npm outside
+  containers). APK md5 verified after upload, as always.
+
+**Staging shares production's database.** There is one Supabase instance
+and the `fl_` migrations are already applied to it. This isolates the
+code, not the data: anything acknowledged, armed, or registered on
+test.safesphere.me writes to the same rows the live dashboard shows.
+
+### ⚠️ `kill -HUP` does NOT reload cloudflared — it stops it
+
+Adding the staging ingress rules needed a config reload. `SIGHUP` looked
+like the sudo-free way to do it. It is not: cloudflared 2026.8.3 treats
+SIGHUP as a shutdown signal, the unit logged *"Deactivated successfully"*,
+and **safesphere.me went down** until the process was started again.
+`Restart=on-failure` did not bring it back.
+
+To apply an ingress change, restart the service:
+
+```bash
+sudo systemctl restart cloudflared
+```
+
+There is no non-interactive sudo on this box, so an agent or script
+cannot do this — it needs a real terminal.
+
+### Keeping the tunnel up (2026-09-06)
+
+Three independent layers now, none of which needs sudo to keep working:
+
+1. **`cloudflared.service` (systemd, enabled)** — the real home. Starts at
+   boot on its own. Still the thing to `sudo systemctl restart` after a
+   config change.
+2. **Lingering enabled for `rathinaswamy`** (`loginctl enable-linger`, no
+   sudo required) — this was the actual root cause of the tunnel dying
+   twice. Processes started outside a service were being SIGTERM'd when
+   the SSH session that spawned them ended; `nohup` did not help and
+   neither did `setsid` (the log said *"Initiating graceful shutdown due
+   to signal terminated"*). With lingering on, the user slice survives
+   logout and so do its processes.
+3. **A watchdog in the user crontab**, every minute:
+   `~/.cloudflared/ensure-tunnel.sh`. It **defers to systemd completely** —
+   if any `cloudflared` is running it exits immediately, so it can never
+   create a second connector alongside the unit. It only acts when nothing
+   at all is serving, which is exactly the hole that left both hostnames
+   down for minutes. `flock` stops two ticks racing; every intervention is
+   timestamped in `~/.cloudflared/watchdog.log`, so an unexplained restart
+   leaves a trail.
+
+The `@reboot` entry sleeps 90s first, so systemd gets first go and the
+watchdog finds the tunnel already up.
+
+**Worth knowing:** a duplicate connector would not actually break
+anything — Cloudflare treats multiple connectors for one tunnel as HA —
+but it makes "which process is serving traffic" ambiguous, which is
+exactly what you don't want at 3am.

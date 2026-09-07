@@ -10,6 +10,7 @@ import '../services/supabase_service.dart';
 import 'bystander_tab.dart';
 import 'checkin_dialog.dart';
 import 'map_tab.dart';
+import 'shelter_tab.dart';
 import 'sos_tab.dart';
 import '../theme/app_theme.dart';
 
@@ -191,7 +192,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final tabs = [
       SosTab(supabaseService: widget.supabaseService, zone: widget.zone, deviceId: _deviceId),
       BystanderTab(supabaseService: widget.supabaseService, zone: widget.zone),
-      MapTab(supabaseService: widget.supabaseService, zone: widget.zone),
+      MapTab(supabaseService: widget.supabaseService, zone: widget.zone, deviceId: _deviceId),
+      ShelterTab(supabaseService: widget.supabaseService, zone: widget.zone, deviceId: _deviceId),
     ];
 
     return Scaffold(
@@ -233,6 +235,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           NavItem(icon: Icons.sos_rounded, label: 'SOS'),
           NavItem(icon: Icons.campaign_rounded, label: 'Report'),
           NavItem(icon: Icons.map_rounded, label: 'Map'),
+          NavItem(icon: Icons.holiday_village_rounded, label: 'Shelter'),
         ],
       ),
     );

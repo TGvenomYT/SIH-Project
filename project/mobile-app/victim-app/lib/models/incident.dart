@@ -6,7 +6,23 @@ class IncidentStatus {
   final String status;
   final DateTime? cancelRequestedAt;
 
-  IncidentStatus({required this.id, required this.status, this.cancelRequestedAt});
+  /// False for the one case where a status did NOT come from the server:
+  /// a packet handed to mesh peers. The bytes really did leave the phone,
+  /// but nobody has acknowledged the incident yet, and showing "Sent" for
+  /// that would be exactly the fake instant checkmark this product refuses
+  /// to draw. See IncidentStatus.meshHandoff and OutboxService.
+  final bool serverConfirmed;
+
+  IncidentStatus({
+    required this.id,
+    required this.status,
+    this.cancelRequestedAt,
+    this.serverConfirmed = true,
+  });
+
+  /// Handed to at least one nearby device over the mesh; still travelling.
+  factory IncidentStatus.meshHandoff(String id) =>
+      IncidentStatus(id: id, status: 'relaying', serverConfirmed: false);
 
   factory IncidentStatus.fromJson(Map<String, dynamic> json) => IncidentStatus(
         id: json['id'] as String,
