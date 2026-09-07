@@ -7,6 +7,12 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" type="image/png" href="/favicon-32.png" sizes="32x32" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <!-- Only the two faces that render above the fold: the display weight the
+         wordmark uses and the body regular. The other five are fetched by the
+         stylesheet as they are actually needed. On a 3G connection this is the
+         difference between readable text and a blank panel for several seconds. -->
+    <link rel="preload" as="font" type="font/woff2" href="/fonts/BigShouldersDisplay-ExtraBold.woff2" crossorigin />
+    <link rel="preload" as="font" type="font/woff2" href="/fonts/PublicSans-Regular.woff2" crossorigin />
     <link rel="preconnect" href="https://tile.openstreetmap.org" crossorigin />
     <link rel="dns-prefetch" href="https://tile.openstreetmap.org" />
   </head>
@@ -67,6 +73,18 @@
           </div>
         </section>
 
+        <!-- Everything below the stats is split into two panels. During an
+             incident an officer needs the queue, not the zone-configuration
+             forms; previously all eight sections were one scrolling column and
+             "Active incidents" sat above six blocks of setup prose. Stats and
+             the brand header stay pinned above the tabs because they are the
+             at-a-glance state in both modes. -->
+        <nav class="panel-tabs" role="tablist" aria-label="Dashboard panels">
+          <button type="button" id="panel-tab-live" class="panel-tab is-active" role="tab" aria-selected="true" aria-controls="panel-live">Live</button>
+          <button type="button" id="panel-tab-setup" class="panel-tab" role="tab" aria-selected="false" aria-controls="panel-setup">Setup</button>
+        </nav>
+
+        <div id="panel-live" class="panel" role="tabpanel" aria-labelledby="panel-tab-live">
         <section class="legend">
           <div class="legend-row"><span class="dot dot-sos"></span> SOS — public app</div>
           <div class="legend-row"><span class="dot dot-bystander"></span> bystander report</div>
@@ -82,6 +100,15 @@
           </div>
         </section>
 
+        <section class="clusters">
+          <h2 id="resolved-toggle" class="collapsible-header">Recently resolved <span id="resolved-count" class="count-badge">0</span> <span class="chev">&#9660;</span></h2>
+          <div id="resolved-list" class="cluster-list hidden">
+            <p class="empty-state">Nothing resolved in the last 2 hours.</p>
+          </div>
+        </section>
+        </div><!-- /#panel-live -->
+
+        <div id="panel-setup" class="panel hidden" role="tabpanel" aria-labelledby="panel-tab-setup">
         <section class="clusters">
           <h2>Risk zones — Layer 1 arming</h2>
           <p class="section-hint">Stillness clustering only fires inside a zone marked active here — this is what keeps an ordinary office/dorm from ever raising a false distress cluster.</p>
@@ -133,15 +160,18 @@
           </div>
         </section>
 
-        <section class="clusters">
-          <h2 id="resolved-toggle" class="collapsible-header">Recently resolved <span id="resolved-count" class="count-badge">0</span> <span class="chev">&#9660;</span></h2>
-          <div id="resolved-list" class="cluster-list hidden">
-            <p class="empty-state">Nothing resolved in the last 2 hours.</p>
-          </div>
-        </section>
+        </div><!-- /#panel-setup -->
       </aside>
 
       <main id="map"></main>
+    </div>
+
+    <!-- On a degraded connection the dangerous failure is a dashboard that
+         looks live but is showing minutes-old data. This says so explicitly
+         rather than letting stale markers pass for current ones. -->
+    <div id="conn-banner" class="conn-banner hidden" role="status" aria-live="polite">
+      <span class="conn-dot"></span>
+      <span id="conn-text">Reconnecting — incident list may be out of date</span>
     </div>
 
     <div id="toast-stack" class="toast-stack" aria-live="polite"></div>

@@ -3,49 +3,49 @@
   font-weight: 700;
   font-style: normal;
   font-display: swap;
-  src: url("/fonts/BigShouldersDisplay-Bold.ttf") format("truetype");
+  src: url("/fonts/BigShouldersDisplay-Bold.woff2") format("woff2");
 }
 @font-face {
   font-family: "Big Shoulders Display";
   font-weight: 800;
   font-style: normal;
   font-display: swap;
-  src: url("/fonts/BigShouldersDisplay-ExtraBold.ttf") format("truetype");
+  src: url("/fonts/BigShouldersDisplay-ExtraBold.woff2") format("woff2");
 }
 @font-face {
   font-family: "Big Shoulders Display";
   font-weight: 900;
   font-style: normal;
   font-display: swap;
-  src: url("/fonts/BigShouldersDisplay-Black.ttf") format("truetype");
+  src: url("/fonts/BigShouldersDisplay-Black.woff2") format("woff2");
 }
 @font-face {
   font-family: "Public Sans";
   font-weight: 400;
   font-style: normal;
   font-display: swap;
-  src: url("/fonts/PublicSans-Regular.ttf") format("truetype");
+  src: url("/fonts/PublicSans-Regular.woff2") format("woff2");
 }
 @font-face {
   font-family: "Public Sans";
   font-weight: 500;
   font-style: normal;
   font-display: swap;
-  src: url("/fonts/PublicSans-Medium.ttf") format("truetype");
+  src: url("/fonts/PublicSans-Medium.woff2") format("woff2");
 }
 @font-face {
   font-family: "Public Sans";
   font-weight: 600;
   font-style: normal;
   font-display: swap;
-  src: url("/fonts/PublicSans-SemiBold.ttf") format("truetype");
+  src: url("/fonts/PublicSans-SemiBold.woff2") format("woff2");
 }
 @font-face {
   font-family: "Public Sans";
   font-weight: 700;
   font-style: normal;
   font-display: swap;
-  src: url("/fonts/PublicSans-Bold.ttf") format("truetype");
+  src: url("/fonts/PublicSans-Bold.woff2") format("woff2");
 }
 
 :root {
@@ -54,7 +54,11 @@
   --panel-border: #1d2b27;
   --ink: #e7ede9;
   --ink-soft: #93a39c;
-  --ink-faint: #5c6d66;
+  /* Lightened from #5c6d66 (2026-09-07): the old value measured 3.46:1 on
+     --bg and 3.24:1 on --panel, below the 4.5:1 WCAG AA floor for body text.
+     #70857c clears it on both (4.81 / 4.51) while staying well under
+     --ink-soft's 6.73, so the three ink levels still read as a hierarchy. */
+  --ink-faint: #70857c;
   --sos: #d6489a;
   --bystander: #5b8def;
   --cluster: #e2603f;
@@ -86,13 +90,13 @@ html, body {
 
 /* Scroll-reveal: elements fade + rise into place as they enter the
    viewport. --reveal-i (set inline per element) staggers a group. */
-[data-reveal] {
+.js [data-reveal] {
   opacity: 0;
   transform: translateY(28px);
   transition: opacity 0.7s cubic-bezier(0.16, 0.8, 0.24, 1), transform 0.7s cubic-bezier(0.16, 0.8, 0.24, 1);
   transition-delay: calc(var(--reveal-i, 0) * 110ms);
 }
-[data-reveal].is-visible {
+.js [data-reveal].is-visible {
   opacity: 1;
   transform: translateY(0);
 }
@@ -197,7 +201,7 @@ a {
   padding: 4.5rem 1.5rem 5rem;
   text-align: center;
 }
-.hero-body > * {
+.js .hero-body > * {
   opacity: 0;
   animation: hero-in 0.8s cubic-bezier(0.16, 0.8, 0.24, 1) both;
 }
@@ -385,4 +389,238 @@ main {
   text-align: center;
   color: var(--ink-faint);
   font-size: 0.8rem;
+}
+
+/* ═══ Live chip ═══════════════════════════════════════════════════════════
+   The strongest thing this project has over a slide deck is that it is
+   actually running. Say so in the hero, once, quietly. */
+.live-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 1.4rem;
+  padding: 0.35rem 0.85rem;
+  border: 1px solid var(--panel-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--panel) 70%, transparent);
+  color: var(--ink-soft);
+  font-size: 0.75rem;
+  letter-spacing: 0.02em;
+}
+.live-dot {
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background: var(--shelter, #59c46b);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--shelter, #59c46b) 22%, transparent);
+  animation: live-pulse 2.4s ease-in-out infinite;
+}
+@keyframes live-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+/* ═══ Proof band ══════════════════════════════════════════════════════════
+   Facts, not adjectives — the numeric counterweight to a page that is
+   otherwise all prose. */
+.proof-band {
+  list-style: none;
+  margin: 0;
+  padding: 0 1.5rem 3.5rem;
+  max-width: 68rem;
+  margin-inline: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 1rem 1.5rem;
+  border-bottom: 1px solid var(--panel-border);
+}
+.proof-band li {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  text-align: center;
+}
+.proof-n {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 2.1rem;
+  line-height: 1;
+  color: var(--beacon);
+}
+.proof-l {
+  font-size: 0.74rem;
+  color: var(--ink-faint);
+  line-height: 1.35;
+}
+
+/* ═══ Transport cascade ═══════════════════════════════════════════════════
+   Three tiers, each with its real range. The ranges are the argument: they
+   are why there are three tiers instead of one. */
+.transport {
+  padding: 4rem 0;
+  border-top: 1px solid var(--panel-border);
+}
+.tier-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+.tier {
+  display: grid;
+  grid-template-columns: auto minmax(11rem, 1.1fr) minmax(7rem, 1fr) auto;
+  align-items: center;
+  gap: 1.2rem;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-left: 3px solid var(--tier-c);
+  border-radius: 0.7rem;
+  padding: 1.1rem 1.3rem;
+  transition: border-color 0.3s ease, transform 0.3s cubic-bezier(0.16,0.8,0.24,1);
+}
+.tier:hover { transform: translateX(4px); border-color: var(--ink-faint); border-left-color: var(--tier-c); }
+.tier-1 { --tier-c: var(--bystander); }
+.tier-2 { --tier-c: var(--cluster); }
+.tier-3 { --tier-c: var(--beacon); }
+
+.tier-rank {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 1.5rem;
+  color: var(--tier-c);
+  line-height: 1;
+}
+.tier-main h3 {
+  font-family: var(--font-display);
+  font-weight: 700;
+  text-transform: uppercase;
+  font-size: 1.1rem;
+  margin: 0 0 0.25rem;
+  letter-spacing: 0.01em;
+}
+.tier-main p { margin: 0; font-size: 0.82rem; color: var(--ink-soft); }
+.tier-tag {
+  font-family: var(--font-body);
+  font-size: 0.6rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--beacon-ink);
+  background: var(--beacon);
+  border-radius: 999px;
+  padding: 0.1rem 0.45rem;
+  vertical-align: middle;
+  margin-left: 0.4rem;
+  font-weight: 700;
+}
+
+/* The track is the diagram: origin, the hops it takes, destination. */
+.tier-track { display: flex; align-items: center; gap: 0.3rem; min-width: 0; }
+.node { width: 0.6rem; height: 0.6rem; flex: none; border-radius: 2px; background: var(--tier-c); }
+.node-phone { border-radius: 2px; }
+.node-server { border-radius: 50%; }
+.track-line {
+  flex: 1 1 auto;
+  height: 2px;
+  min-width: 0.8rem;
+  background: linear-gradient(90deg, var(--tier-c), color-mix(in srgb, var(--tier-c) 30%, transparent));
+}
+.track-long { background: repeating-linear-gradient(90deg, var(--tier-c) 0 6px, transparent 6px 11px); }
+.hop {
+  width: 0.35rem; height: 0.35rem; flex: none; border-radius: 50%;
+  background: color-mix(in srgb, var(--tier-c) 55%, transparent);
+}
+.tier-range {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 0.68rem;
+  color: var(--ink-faint);
+  text-align: right;
+  white-space: nowrap;
+}
+.transport-note {
+  margin: 1.6rem auto 0;
+  max-width: 38rem;
+  text-align: center;
+  font-size: 0.82rem;
+  color: var(--ink-faint);
+  font-style: italic;
+}
+
+/* ═══ Queue pipeline ══════════════════════════════════════════════════════ */
+.pipeline {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  align-items: center;
+  gap: 1.2rem;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 0.8rem;
+  padding: 1.5rem;
+  margin-bottom: 1.6rem;
+}
+.pipeline-sources { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.45rem; }
+.src {
+  font-size: 0.75rem;
+  padding: 0.3rem 0.7rem;
+  border-radius: 999px;
+  border: 1px solid var(--src-c);
+  color: var(--src-c);
+  white-space: nowrap;
+}
+.src-sos { --src-c: var(--sos); }
+.src-bystander { --src-c: var(--bystander); }
+.src-cluster { --src-c: var(--cluster); }
+
+/* The merge bracket: three inputs, one output. */
+.pipeline-merge {
+  width: 1.6rem;
+  align-self: stretch;
+  border-left: 2px solid var(--panel-border);
+  border-top: 2px solid var(--panel-border);
+  border-bottom: 2px solid var(--panel-border);
+  border-radius: 0.5rem 0 0 0.5rem;
+  position: relative;
+}
+.pipeline-merge span {
+  position: absolute;
+  right: -0.5rem; top: 50%;
+  width: 0.5rem; height: 2px;
+  background: var(--panel-border);
+}
+.pipeline-stages {
+  list-style: none; margin: 0; padding: 0;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem;
+}
+.pipeline-stages li {
+  font-family: var(--font-display);
+  font-weight: 700;
+  text-transform: uppercase;
+  font-size: 0.85rem;
+  letter-spacing: 0.03em;
+  padding: 0.35rem 0.7rem;
+  border-radius: 0.35rem;
+  background: var(--bg);
+  border: 1px solid var(--panel-border);
+  color: var(--ink-soft);
+}
+.pipeline-stages li:last-child { color: var(--beacon); border-color: color-mix(in srgb, var(--beacon) 40%, transparent); }
+.pipeline-stages li + li::before {
+  content: "→";
+  margin-right: 0.55rem;
+  color: var(--ink-faint);
+  font-family: var(--font-body);
+}
+.pipeline-caption { margin-bottom: 0; }
+
+/* ═══ Narrow screens ══════════════════════════════════════════════════════ */
+@media (max-width: 46rem) {
+  .tier {
+    grid-template-columns: auto 1fr;
+    gap: 0.5rem 0.9rem;
+  }
+  /* The track and the range move onto their own full-width rows rather than
+     being crushed into columns too narrow to read. */
+  .tier-track { grid-column: 1 / -1; }
+  .tier-range { grid-column: 1 / -1; text-align: left; white-space: normal; }
+  .pipeline { grid-template-columns: 1fr; gap: 0.9rem; }
+  .pipeline-sources { flex-direction: row; flex-wrap: wrap; }
+  .pipeline-merge { display: none; }
 }

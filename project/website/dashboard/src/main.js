@@ -1219,3 +1219,59 @@ function startApp() {
   activeChannels.push(subscribeZoneExceptions(() => loadAndRenderZoneExceptions()));
   activePollId = startBackgroundPolling(() => loadAndRenderIncidents());
 }
+
+/* ── Sidebar panel tabs ───────────────────────────────────────────────────
+   Pure view state: no data logic hangs off this, so switching panels can
+   never affect what is loaded, subscribed to, or rendered. */
+{
+  const panels = {
+    'panel-tab-live': document.getElementById('panel-live'),
+    'panel-tab-setup': document.getElementById('panel-setup'),
+  };
+  const tabs = Object.keys(panels)
+    .map((id) => document.getElementById(id))
+    .filter(Boolean);
+
+  function selectPanel(activeTab) {
+    for (const tab of tabs) {
+      const isActive = tab === activeTab;
+      const panel = panels[tab.id];
+      tab.classList.toggle('is-active', isActive);
+      tab.setAttribute('aria-selected', String(isActive));
+      if (panel) panel.classList.toggle('hidden', !isActive);
+    }
+    // No map.invalidateSize() needed here: the map element already has a
+    // ResizeObserver (see initMap) that catches the box change on the
+    // narrow stacked layout.
+  }
+
+  for (const tab of tabs) {
+    tab.addEventListener('click', () => selectPanel(tab));
+  }
+}
+
+/* ── Connection status ────────────────────────────────────────────────────
+   Reports only what the browser actually knows: whether it has a network
+   connection at all. It deliberately does not guess at "slow" or claim the
+   data is fresh — an unearned "live" indicator on a disaster tool is worse
+   than none, because it invites an officer to trust a stale queue. */
+{
+  const banner = document.getElementById('conn-banner');
+  const text = document.getElementById('conn-text');
+
+  function renderConnection() {
+    if (!banner || !text) return;
+    if (navigator.onLine) {
+      banner.classList.add('hidden');
+      banner.classList.remove('is-offline');
+      return;
+    }
+    banner.classList.remove('hidden');
+    banner.classList.add('is-offline');
+    text.textContent = 'Offline — incident list is not updating';
+  }
+
+  window.addEventListener('online', renderConnection);
+  window.addEventListener('offline', renderConnection);
+  renderConnection();
+}

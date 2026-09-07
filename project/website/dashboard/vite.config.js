@@ -29,6 +29,32 @@ export default defineConfig({
         navigateFallback: '/dashboard/index.html',
         // never precache/serve a stale copy of the API or the landing page
         navigateFallbackDenylist: [/^\/(?!dashboard)/, /\/rest\/v1\//, /\/auth\/v1\//],
+        runtimeCaching: [
+          {
+            // Map tiles are by far the heaviest thing this page pulls - a
+            // single view is 15-30 tiles, and on 3G that dwarfs the app
+            // itself. They also never change, so CacheFirst is both the
+            // fastest and the most honest option: a responder who loses
+            // signal keeps the basemap they already loaded instead of
+            // staring at grey squares.
+            urlPattern: ({ url }) => url.hostname.endsWith('tile.openstreetmap.org'),
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'osm-tiles',
+              expiration: {
+                maxEntries: 600,
+                maxAgeSeconds: 60 * 60 * 24 * 30,
+                purgeOnQuotaError: true,
+              },
+              cacheableResponse: { statuses: [0, 200] },
+            },
+          },
+        ],
+        // Deliberately NOT cached at runtime: /rest/v1 and /auth/v1. Incident
+        // data is the one thing that must never be served stale - showing a
+        // resolved incident as open, or hiding a new one, is worse than
+        // showing nothing. Offline handling for that is the connection
+        // banner in index.html, not a cache.
       },
     }),
   ],

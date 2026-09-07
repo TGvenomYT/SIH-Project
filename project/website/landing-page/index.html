@@ -8,9 +8,20 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" type="image/png" href="/favicon-32.png" sizes="32x32" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <!-- Only the two faces that render above the fold: the display weight the
+         wordmark uses and the body regular. The other five are fetched by the
+         stylesheet as they are actually needed. On a 3G connection this is the
+         difference between readable text and a blank panel for several seconds. -->
+    <link rel="preload" as="font" type="font/woff2" href="/fonts/BigShouldersDisplay-ExtraBold.woff2" crossorigin />
+    <link rel="preload" as="font" type="font/woff2" href="/fonts/PublicSans-Regular.woff2" crossorigin />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
+    <!-- Set before first paint so the scroll-reveal styles only ever apply
+         when JS is actually running. Without this the page defaults to
+         opacity:0 below the hero, and a failed or slow script on a bad
+         connection leaves a responder looking at an empty page. -->
+    <script>document.documentElement.classList.add("js");</script>
     <header class="hero">
       <nav class="nav">
         <span class="nav-brand">SafeSphere</span>
@@ -18,6 +29,7 @@
       </nav>
       <div class="hero-body">
         <p class="eyebrow">SIH 2026 &middot; Disaster Management / Flood Control</p>
+        <p class="live-chip"><span class="live-dot"></span> Deployed and running at safesphere.me</p>
         <h1>Find flood victims who can't call for help.</h1>
         <p class="lede">
           Most flood-response tech assumes a victim can pick up their phone and act.
@@ -30,6 +42,16 @@
           <a class="btn btn-ghost" href="#layers">See how it works</a>
         </div>
       </div>
+
+      <!-- Hard numbers, not adjectives. Every one is a fact about what is
+           built, so a judge can check any of them in a minute. -->
+      <ul class="proof-band">
+        <li><span class="proof-n">3</span><span class="proof-l">detection layers</span></li>
+        <li><span class="proof-n">0</span><span class="proof-l">actions needed from the victim</span></li>
+        <li><span class="proof-n">7</span><span class="proof-l">mesh hops before giving up</span></li>
+        <li><span class="proof-n">2</span><span class="proof-l">Android apps, live</span></li>
+        <li><span class="proof-n">~200</span><span class="proof-l">CWC river stations polled</span></li>
+      </ul>
     </header>
 
     <main>
@@ -76,13 +98,89 @@
         </div>
       </section>
 
+      <!-- The single most-asked question about an offline product: how does
+           the report physically get out. Prose cannot answer that as fast as
+           three labelled tiers can. -->
+      <section id="transport" class="transport">
+        <h2 class="section-title" data-reveal>How a report actually gets out</h2>
+        <p class="section-body" data-reveal style="--reveal-i: 1">
+          Each tier engages only when the one above it fails. A responder always sees
+          which one carried the report, and how many hops it took.
+        </p>
+
+        <ol class="tier-list">
+          <li class="tier tier-1" data-reveal style="--reveal-i: 1">
+            <span class="tier-rank">01</span>
+            <div class="tier-main">
+              <h3>Direct internet</h3>
+              <p>Mobile data or Wi-Fi, straight to the control room.</p>
+            </div>
+            <div class="tier-track" aria-hidden="true">
+              <span class="node node-phone"></span>
+              <span class="track-line"></span>
+              <span class="node node-server"></span>
+            </div>
+            <span class="tier-range">unlimited &middot; tried first</span>
+          </li>
+
+          <li class="tier tier-2" data-reveal style="--reveal-i: 2">
+            <span class="tier-rank">02</span>
+            <div class="tier-main">
+              <h3>Phone-to-phone mesh</h3>
+              <p>Bluetooth and Wi-Fi relay through other victims&rsquo; phones until one has a route out.</p>
+            </div>
+            <div class="tier-track" aria-hidden="true">
+              <span class="node node-phone"></span>
+              <span class="track-line"></span>
+              <span class="hop"></span><span class="hop"></span><span class="hop"></span>
+              <span class="track-line"></span>
+              <span class="node node-server"></span>
+            </div>
+            <span class="tier-range">10&ndash;200 m per hop &middot; up to 7 hops</span>
+          </li>
+
+          <li class="tier tier-3" data-reveal style="--reveal-i: 3">
+            <span class="tier-rank">03</span>
+            <div class="tier-main">
+              <h3>LoRa long-range radio <span class="tier-tag">next phase</span></h3>
+              <p>A phone has no LoRa radio, so it pairs to a nearby node over Bluetooth &mdash; the node carries the report kilometres to a gateway.</p>
+            </div>
+            <div class="tier-track" aria-hidden="true">
+              <span class="node node-phone"></span>
+              <span class="track-line track-long"></span>
+              <span class="node node-server"></span>
+            </div>
+            <span class="tier-range">2&ndash;5 km &middot; 865 MHz, licence-free in India</span>
+          </li>
+        </ol>
+
+        <p class="transport-note" data-reveal style="--reveal-i: 4">
+          Bluetooth reaches 10&ndash;30 m per hop indoors. That is radio physics, not a
+          software gap &mdash; which is exactly why tier 3 exists.
+        </p>
+      </section>
+
       <section class="responder">
         <h2 class="section-title" data-reveal>One queue, not three silos</h2>
-        <p class="section-body" data-reveal style="--reveal-i: 1">
-          SOS, bystander reports, and stillness clusters all land in the same
-          acknowledge &rarr; dispatch &rarr; resolve workflow on the authority
-          dashboard — with auto-escalation if something stale goes
-          unacknowledged, and a reopen path if a resolve was a mistake.
+        <div class="pipeline" data-reveal style="--reveal-i: 1">
+          <ul class="pipeline-sources">
+            <li class="src src-sos">SOS</li>
+            <li class="src src-bystander">Bystander</li>
+            <li class="src src-cluster">Stillness cluster</li>
+          </ul>
+          <div class="pipeline-merge" aria-hidden="true"><span></span></div>
+          <ol class="pipeline-stages">
+            <li>New</li>
+            <li>Acknowledged</li>
+            <li>Dispatched</li>
+            <li>Resolved</li>
+          </ol>
+        </div>
+
+        <p class="section-body pipeline-caption" data-reveal style="--reveal-i: 2">
+          All three sources land in one workflow — with auto-escalation if
+          something stale goes unacknowledged, and a reopen path if a resolve
+          was a mistake.
         </p>
       </section>
 

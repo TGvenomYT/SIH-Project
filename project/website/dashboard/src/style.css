@@ -3,49 +3,49 @@
   font-weight: 700;
   font-style: normal;
   font-display: swap;
-  src: url("/fonts/BigShouldersDisplay-Bold.ttf") format("truetype");
+  src: url("/fonts/BigShouldersDisplay-Bold.woff2") format("woff2");
 }
 @font-face {
   font-family: "Big Shoulders Display";
   font-weight: 800;
   font-style: normal;
   font-display: swap;
-  src: url("/fonts/BigShouldersDisplay-ExtraBold.ttf") format("truetype");
+  src: url("/fonts/BigShouldersDisplay-ExtraBold.woff2") format("woff2");
 }
 @font-face {
   font-family: "Big Shoulders Display";
   font-weight: 900;
   font-style: normal;
   font-display: swap;
-  src: url("/fonts/BigShouldersDisplay-Black.ttf") format("truetype");
+  src: url("/fonts/BigShouldersDisplay-Black.woff2") format("woff2");
 }
 @font-face {
   font-family: "Public Sans";
   font-weight: 400;
   font-style: normal;
   font-display: swap;
-  src: url("/fonts/PublicSans-Regular.ttf") format("truetype");
+  src: url("/fonts/PublicSans-Regular.woff2") format("woff2");
 }
 @font-face {
   font-family: "Public Sans";
   font-weight: 500;
   font-style: normal;
   font-display: swap;
-  src: url("/fonts/PublicSans-Medium.ttf") format("truetype");
+  src: url("/fonts/PublicSans-Medium.woff2") format("woff2");
 }
 @font-face {
   font-family: "Public Sans";
   font-weight: 600;
   font-style: normal;
   font-display: swap;
-  src: url("/fonts/PublicSans-SemiBold.ttf") format("truetype");
+  src: url("/fonts/PublicSans-SemiBold.woff2") format("woff2");
 }
 @font-face {
   font-family: "Public Sans";
   font-weight: 700;
   font-style: normal;
   font-display: swap;
-  src: url("/fonts/PublicSans-Bold.ttf") format("truetype");
+  src: url("/fonts/PublicSans-Bold.woff2") format("woff2");
 }
 
 :root {
@@ -54,7 +54,11 @@
   --panel-border: #1d2b27;
   --ink: #e7ede9;
   --ink-soft: #93a39c;
-  --ink-faint: #5c6d66;
+  /* Lightened from #5c6d66 (2026-09-07): the old value measured 3.46:1 on
+     --bg and 3.24:1 on --panel, below the 4.5:1 WCAG AA floor for body text.
+     #70857c clears it on both (4.81 / 4.51) while staying well under
+     --ink-soft's 6.73, so the three ink levels still read as a hierarchy. */
+  --ink-faint: #70857c;
   --sos: #d6489a;
   --bystander: #5b8def;
   --cluster: #e2603f;
@@ -812,4 +816,93 @@ html, body {
 }
 @media (prefers-reduced-motion: reduce) {
   .toast, .toast.toast-out { animation: none; }
+}
+
+/* ── Sidebar panels: Live vs Setup ────────────────────────────────────────
+   The sidebar used to be one scrolling column of eight sections, with the
+   incident queue sitting above six blocks of configuration UI. An officer
+   working an incident and an officer setting a ward up are doing different
+   jobs; these are those two jobs. */
+
+.panel-tabs {
+  display: flex;
+  gap: 0.5rem;
+  border-bottom: 1px solid var(--panel-border);
+  /* Pins to the top of the sidebar's own scrollport so switching modes never
+     requires scrolling back up. */
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--panel);
+  margin: 0 -1.25rem;
+  padding: 0.15rem 1.25rem 0;
+}
+.panel-tab {
+  background: transparent;
+  border: none;
+  color: var(--ink-faint);
+  padding: 0.5rem 0.2rem;
+  font-size: 0.85rem;
+  font-family: inherit;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  transition: color 0.15s, border-color 0.15s;
+}
+.panel-tab:hover { color: var(--ink-soft); }
+.panel-tab.is-active {
+  color: var(--ink);
+  border-bottom-color: var(--bystander);
+}
+.panel-tab:focus-visible {
+  outline: 2px solid var(--bystander);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+/* Each panel reproduces the sidebar's own column spacing so sections keep
+   the gap they had when they were direct children of #sidebar. */
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+/* ── Connection banner ────────────────────────────────────────────────────
+   The failure that matters on a bad link is not a slow dashboard, it is a
+   dashboard that still looks live while showing minutes-old incidents. */
+
+.conn-banner {
+  position: fixed;
+  left: 1rem;
+  bottom: 1rem;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  max-width: min(22rem, calc(100vw - 2rem));
+  padding: 0.55rem 0.9rem;
+  border-radius: 999px;
+  background: var(--panel);
+  border: 1px solid var(--esc);
+  color: var(--ink);
+  font-size: 0.78rem;
+  line-height: 1.3;
+  box-shadow: 0 8px 28px rgb(0 0 0 / 45%);
+}
+.conn-banner.is-offline { border-color: var(--hospital); }
+.conn-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  flex: none;
+  background: var(--esc);
+  animation: conn-pulse 1.4s ease-in-out infinite;
+}
+.conn-banner.is-offline .conn-dot { background: var(--hospital); }
+@keyframes conn-pulse {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.25; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .conn-dot { animation: none; }
 }
