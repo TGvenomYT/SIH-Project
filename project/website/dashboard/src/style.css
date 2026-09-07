@@ -906,3 +906,41 @@ html, body {
 @media (prefers-reduced-motion: reduce) {
   .conn-dot { animation: none; }
 }
+
+/* ── Incident age ─────────────────────────────────────────────────────────
+   The card used to lead with latitude and longitude to five decimal places.
+   A human cannot triage on that — the map already shows where. What decides
+   who gets the next boat is how long this person has been waiting, so that
+   is now the prominent line and the coordinates are demoted beneath it.
+
+   The urgency colour keys off escalation_level, which the backend already
+   computes, rather than a second set of time thresholds invented here that
+   could drift out of agreement with it. */
+.card-age {
+  display: flex;
+  align-items: baseline;
+  gap: 0.45rem;
+  margin-top: 0.3rem;
+}
+.age-n {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 1.05rem;
+  font-weight: 600;
+  line-height: 1.1;
+  color: var(--ink);
+}
+.age-l {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-soft);
+}
+.card-age-urgent .age-n { color: var(--esc); }
+
+/* Coordinates stay available - a responder does sometimes read them out
+   over radio - but they no longer compete with the age for attention. */
+.cluster-card .detail-coords {
+  font-size: 0.72rem;
+  color: var(--ink-faint);
+}

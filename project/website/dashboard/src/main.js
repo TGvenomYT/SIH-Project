@@ -316,6 +316,21 @@ function startApp() {
 
   // Layer-1.5 check-in status (fl_incident_checkins) — bulk-fetched
   // alongside incidents, matched here rather than per-card queried.
+  // How long the incident has been open. This is the number an officer
+  // actually triages on — "waiting 14 minutes" drives a decision in a way
+  // that a pair of coordinates never does, and until now the card showed
+  // the coordinates and not this.
+  function timeAgo(iso) {
+    if (!iso) return null;
+    const secs = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+    if (secs < 60) return `${secs}s`;
+    const mins = Math.floor(secs / 60);
+    if (mins < 60) return `${mins}m`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `${hrs}h ${mins % 60}m`;
+    return `${Math.floor(hrs / 24)}d ${hrs % 24}h`;
+  }
+
   function checkinSummary(inc) {
     if (!inc.checkin_requested_at) return null;
     const total = inc.member_device_ids?.length ?? 0;
@@ -499,11 +514,13 @@ function startApp() {
         `</div>`
       : '';
     const coords = inc.lat != null ? `${inc.lat.toFixed(5)}, ${inc.lng.toFixed(5)}` : 'no location yet';
+    const age = timeAgo(inc.reported_at);
     const cardAnim = animate ? ' card-enter' : '';
     const style = animate ? ` style="--enter-i: ${idx}"` : '';
     return `<div class="cluster-card card-${inc.source}${inc.confidence === 'low' ? ' card-low' : ''}${cardAnim}"${style}>
       <div class="zone">${SOURCE_LABEL[inc.source]} — ${escapeHtml(inc.zone ?? 'unknown zone')} ${escBadge}${confBadge}${hazardBadge}</div>
-      <div class="detail">${coords} &middot; ±${Math.round(inc.accuracy_m ?? 0)}m (${fixQuality(inc.accuracy_m)})</div>
+      ${age ? `<div class="card-age${inc.escalation_level > 0 ? ' card-age-urgent' : ''}"><span class="age-n">${age}</span><span class="age-l">open · ${STATUS_LABEL[inc.status]}</span></div>` : ''}
+      <div class="detail detail-coords">${coords} &middot; ±${Math.round(inc.accuracy_m ?? 0)}m (${fixQuality(inc.accuracy_m)})</div>
       ${inc.note ? `<div class="note">&ldquo;${escapeHtml(inc.note)}&rdquo;</div>` : ''}
       ${meshNote}
       ${densityNote}
