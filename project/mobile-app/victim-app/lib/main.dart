@@ -20,10 +20,30 @@ Future<void> main() async {
   );
 
   final supabaseService = SupabaseService();
-  await supabaseService.ensureSignedIn();
-  // Anything left undelivered from a previous run gets picked up here,
-  // before any screen is built (see OutboxService).
-  await supabaseService.startOutbox();
+
+  // Nothing before runApp() may depend on the network being up.
+  //
+  // This app exists precisely for the moment connectivity is bad, so a
+  // failed anonymous sign-in must never stop the UI from starting. It used
+  // to: `await ensureSignedIn()` was unguarded, so an unreachable backend
+  // threw out of main(), runApp() was never called, and the user saw a
+  // blank screen and a dead app rather than an error they could act on.
+  // Sign-in is re-attempted lazily by the operations that actually need a
+  // session (see SupabaseService.uid callers).
+  try {
+    await supabaseService.ensureSignedIn().timeout(const Duration(seconds: 8));
+  } catch (e) {
+    debugPrint('startup: anonymous sign-in unavailable, starting offline: $e');
+  }
+
+  // Anything left undelivered from a previous run gets picked up here.
+  // outbox.load() is local storage, but the retry timer it starts is not,
+  // so this is guarded for the same reason.
+  try {
+    await supabaseService.startOutbox().timeout(const Duration(seconds: 8));
+  } catch (e) {
+    debugPrint('startup: outbox failed to start, continuing: $e');
+  }
 
   final prefs = await SharedPreferences.getInstance();
   final savedZone = prefs.getString(_zoneKey);

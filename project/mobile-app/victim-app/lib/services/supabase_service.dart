@@ -68,6 +68,9 @@ class SupabaseService {
     }
   }
 
+  /// Throws if there is no session. Callers that need it must
+  /// `await ensureSignedIn()` first — startup no longer guarantees a
+  /// session, because the app is allowed to launch offline.
   String get uid => client.auth.currentUser!.id;
 
   /// One fl_devices row per install. The row id is cached locally (not
@@ -101,6 +104,9 @@ class SupabaseService {
       await prefs.remove(_deviceIdKey); // stale — fall through and mint a fresh row
     }
 
+    // May be the first successful network call of the session if the app
+    // launched offline, so make sure we actually have one before using uid.
+    await ensureSignedIn();
     final inserted = await client
         .from('fl_devices')
         .insert({
@@ -253,6 +259,7 @@ class SupabaseService {
 
   /// This account's own shelter row, or null if they've never offered one.
   Future<MyShelter?> fetchMyShelter() async {
+    await ensureSignedIn();
     final rows = await client.from('fl_community_shelters').select().eq('owner_id', uid).limit(1);
     final list = rows as List;
     return list.isEmpty ? null : MyShelter.fromJson(list.first as Map<String, dynamic>);
