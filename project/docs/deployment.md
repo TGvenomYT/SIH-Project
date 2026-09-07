@@ -11,7 +11,7 @@ Everything below is live as of 2026-09-04. This is the whole path from a
 |---|---|
 | `https://safesphere.me/` | Public landing page |
 | `https://safesphere.me/dashboard/` | Officer authority dashboard (login required) |
-| `https://safesphere.me/downloads/safesphere-victim.apk` | Victim app (direct sideload) |
+| `https://safesphere.me/downloads/safesphere-victim.apk` | Victim app (direct sideload) — **linked from the landing page with a `?v=` token, see "Publishing an APK" below** |
 | `https://safesphere.me/downloads/safesphere-police.apk` | Police app (direct sideload) |
 | `https://safesphere.me/rest/v1/*`, `/auth/v1/*`, `/realtime/v1/*`, `/storage/v1/*`, `/functions/v1/*` | Supabase API, proxied to Kong |
 
@@ -159,21 +159,52 @@ APKs are **not** built by CI — that needs the Android SDK and Flutter, which
 aren't installed on myserver. Builds happen on the developer Mac:
 
 ```bash
-cd project/mobile-app/victim-app && flutter build apk --debug
-scp build/app/outputs/flutter-apk/app-debug.apk \
+cd project/mobile-app/victim-app && flutter build apk --release
+../verify-apk.sh build/app/outputs/flutter-apk/app-release.apk
+scp build/app/outputs/flutter-apk/app-release.apk \
     myserver:~/safesphere-downloads/safesphere-victim.apk
 ```
+
+> **`--release`, not `--debug`.** This block said `--debug` until
+> 2026-09-07, which is how a 226MB debug build ended up published and
+> pointing at a tailnet-only backend. Follow the full checklist below.
 
 CI's bundling step copies from `~/safesphere-downloads/` into the site, so
 uploading there is what publishes a new APK.
 
-**Always verify the checksum after upload.** These are ~200MB each over a
+**Always verify the checksum after upload.** These are ~50MB each over a
 residential *upload* link and transfers have been silently truncated before:
 
 ```bash
-md5 build/app/outputs/flutter-apk/app-debug.apk
+md5 build/app/outputs/flutter-apk/app-release.apk
 ssh myserver 'md5sum ~/safesphere-downloads/safesphere-victim.apk'
 ```
+
+### Publishing an APK — the full checklist
+
+Uploading and running the workflow is **not** enough. On 2026-09-07 both
+steps succeeded and the site still handed out the previous build for hours.
+
+1. Fix the env the app actually **bundles** — they differ:
+   `victim-app/.env` (root) but `police-app/assets/.env`. Both gitignored.
+   `SUPABASE_URL=https://safesphere.me` — never a `100.100.x.x` tailnet
+   address, which is unreachable for any real user.
+2. `flutter build apk --release`. A debug build is ~4x the size and must
+   never be published (the ones live until 2026-09-07 were 226MB/193MB
+   debug; releases are ~53MB/52MB).
+3. Run **`project/mobile-app/verify-apk.sh <apk>...`**. It reads the env
+   from inside the APK — checking the source tree is exactly what failed
+   here — and refuses tailnet addresses and debug-sized builds.
+4. `scp` to `myserver:~/safesphere-downloads/`, then compare `md5` locally
+   against `md5sum` on the server. Transfers have silently truncated.
+5. Run the Deploy website workflow; it bundles from that directory.
+6. **Bump the `?v=` token on both links in `landing-page/index.html`.**
+   Cloudflare caches the APK at the edge for 4h and will keep serving the
+   old file at the same URL. There is no Cloudflare API token on the Mac
+   or the server to purge with; a new query string is a new cache key.
+7. Download from the **public URL** and run `verify-apk.sh` on that file.
+   Every step above can pass while the site still serves a broken app.
+   This is the only step that proves it did not.
 
 ---
 
