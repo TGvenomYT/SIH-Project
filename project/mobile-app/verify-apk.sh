@@ -8,6 +8,11 @@
 # visible from the build output, only from a phone that was not on the
 # tailnet. This makes it visible from the build output.
 #
+# It also once shipped the officer app with no INTERNET permission at all:
+# Flutter's debug/ and profile/ manifests inject INTERNET for you, so a
+# release build with an incomplete main manifest is offline on a real phone
+# while working perfectly under `flutter run`.
+#
 # Usage: ./verify-apk.sh <path-to-apk> [...]
 set -uo pipefail
 
@@ -35,6 +40,25 @@ for apk in "$@"; do
   # Any RFC1918 / CGNAT / tailnet literal is unreachable for a real user.
   if printf '%s\n' "$env_txt" | grep -qE '://(100\.(6[4-9]|[7-9][0-9]|1[0-1][0-9]|12[0-7])\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|localhost|127\.)'; then
     echo "   FAIL private/tailnet address in bundled env"; fail=1
+  fi
+
+  # Without android.permission.INTERNET, Android denies the app the network
+  # sandbox and every lookup fails with "Failed host lookup ... errno = 7".
+  # Read it from the built APK, not the manifest source: only the *merged*
+  # release manifest is authoritative.
+  perms=""
+  aapt2="$(ls -1 "$HOME"/Library/Android/sdk/build-tools/*/aapt2 2>/dev/null | tail -1)"
+  if [ -n "$aapt2" ]; then
+    perms="$("$aapt2" dump permissions "$apk" 2>/dev/null)"
+  else
+    # No SDK on this machine - the binary manifest's string pool still
+    # contains the permission name verbatim, so a raw grep is a valid check.
+    perms="$(unzip -p "$apk" AndroidManifest.xml 2>/dev/null | strings)"
+  fi
+  if printf '%s\n' "$perms" | grep -q 'android.permission.INTERNET'; then
+    echo "   ok   INTERNET permission present"
+  else
+    echo "   FAIL no android.permission.INTERNET - the app cannot open a socket"; fail=1
   fi
 
   # A debug APK is roughly 4x a release one and must never be published.
