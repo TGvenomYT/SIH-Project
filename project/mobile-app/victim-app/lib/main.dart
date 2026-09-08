@@ -16,7 +16,10 @@ Future<void> main() async {
 
   await Supabase.initialize(
     url: dotenv.env['SUPABASE_URL']!,
-    anonKey: dotenv.env['SUPABASE_ANON_KEY']!,
+    // Same value, current parameter name: `anonKey` is deprecated and
+    // resolves to exactly this (`publishableKey ?? anonKey!`). police-app
+    // already uses it; this stops the two apps drifting on the same call.
+    publishableKey: dotenv.env['SUPABASE_ANON_KEY']!,
   );
 
   final supabaseService = SupabaseService();

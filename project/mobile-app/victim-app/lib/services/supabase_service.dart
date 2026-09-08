@@ -154,12 +154,12 @@ class SupabaseService {
       // refreshing this periodically, a victim who moves after opening the
       // app keeps reporting their original position forever, undermining
       // the very data the false-positive/clustering fix depends on.
-      if (lat != null) 'lat': lat,
-      if (lng != null) 'lng': lng,
+      'lat': ?lat,
+      'lng': ?lng,
       // LOOPHOLE FIX (2026-09-02): a charging phone is excluded from
       // stillness clustering server-side (fl_stalled_devices) — a phone
       // left on a charger, away from its owner, is a weak "victim" signal.
-      if (isCharging != null) 'is_charging': isCharging,
+      'is_charging': ?isCharging,
     }).eq('id', deviceId);
   }
 
