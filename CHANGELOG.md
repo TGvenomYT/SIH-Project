@@ -6,6 +6,88 @@ dates, not always 1:1 with commit timestamps — several work sessions were
 committed together in one batch (noted where relevant). Commit hashes refer
 to `main` in this repo.
 
+## [Unreleased] — 2026-09-07/08: the published APKs were unusable, four separate ways
+
+Nothing in this entry is a feature. Every item is a way the apps were
+broken *for the people downloading them* while working perfectly on the
+machine that built them — which is the whole reason they survived so long.
+From 2026-09-04 until 2026-09-08, at least one of the two published APKs
+was unusable for anyone off the team's tailnet.
+
+### Fixed — the officer app had no INTERNET permission (`e7cff0c`, user-reported)
+`police-app/android/app/src/main/AndroidManifest.xml` never declared
+`android.permission.INTERNET` — not since the app was scaffolded. Android
+denies such an app the network sandbox outright, so every lookup died with
+
+    Failed host lookup: 'safesphere.me'
+    (OS Error: No address associated with hostname, errno = 7)
+
+and officer signup could never reach `/auth/v1/signup`. The message reads
+like DNS or a dead backend and is neither; the backend was healthy
+throughout. **In a release Flutter build, `errno = 7` means the permission,
+not the network.**
+
+It stayed hidden because Flutter *generates* `debug/` and `profile/`
+manifests that inject INTERNET for you — `flutter run` always worked, and
+only the release build was offline. `victim-app` declared it in its own
+main manifest and was unaffected, which is the tell when exactly one of two
+sibling apps fails. INTERNET is the only permission Flutter injects this
+way, so that bounds the class: it was checked, and there is no second one
+hiding.
+
+### Fixed — the two apps read their env from different paths (`eb16849`)
+`victim-app` loads `.env` from the project root; `police-app` loads
+**`assets/.env`**. Both are gitignored. When the backend URL was corrected
+on 2026-09-05 only the root file was edited, so the officer app kept
+`http://100.100.35.38:8005` — myserver's Tailscale address, unreachable
+from any judge's phone. Never verify a shipped URL by reading the source
+tree; read what is bundled inside the built APK.
+
+### Fixed — victim-app died before `runApp()` when the backend was unreachable (`5f58557`)
+`main()` awaited `signInAnonymously()` unguarded, so an unreachable backend
+threw out of `main()` and no UI was ever built — a blank screen rather than
+an error. `ensureSignedIn()` and `startOutbox()` are now guarded and
+time-bounded, and the callers that need a session obtain one themselves, so
+the app self-heals when signal returns. Nothing before `runApp()` may
+depend on the network; keep it that way.
+
+### Fixed — Cloudflare served the stale APK after a correct deploy (`7045f9f`)
+Uploading the new binary and running the deploy is not enough: the edge had
+the old APK cached (`max-age=14400`), so the site handed out the old build
+while the origin served the new one. There is no Cloudflare API token on
+either machine to purge with, so the download links carry `?v=YYYYMMDD` —
+Cloudflare keys its cache on the full URL, making a bumped token a fresh
+key. Bump it on every republish.
+
+### Added — `project/mobile-app/verify-apk.sh` (`fdaa1cf`, `6645f02`)
+A preflight that reads the *built artifact* rather than the source: it
+refuses an APK whose bundled `SUPABASE_URL` is missing, private, tailnet or
+not the public host; one with no INTERNET permission; and one of debug size
+(~4x release — the APKs published on 2026-09-04 were 226MB and 193MB debug
+builds). Each check was confirmed against a real APK that shipped broken,
+including the no-INTERNET one.
+
+### Verified end-to-end against production (2026-09-08)
+Through the real HTTPS endpoints, not `psql`, after re-downloading the
+APKs from the public URL rather than trusting the upload:
+
+- Both published APKs: correct bundled URL, INTERNET present, release-sized.
+- Officer path — signup → session → `fl_profiles` insert (`role=officer`) →
+  incidents visible (10, where an unauthenticated key sees 0) → an
+  officer-gated RPC returns 200.
+- Victim path — anonymous sign-in → `fl_report_incident` → row created
+  `status=new`, `confidence=high`, `transport=direct`.
+- RLS: an unauthenticated anon key reads nothing from `fl_profiles`,
+  `fl_incidents`, `fl_devices`, `fl_shelter_requests`,
+  `fl_incident_checkins` or `fl_community_shelters`; only the 3 public
+  `fl_risk_zones` rows.
+- Schema drift: all 36 `fl_` functions in production match this branch's
+  SQL body-for-body, all 4 migrations are applied, and all 24 RPC call
+  sites in the apps and dashboard match a real function signature.
+- Test artifacts created by that pass (one incident, one officer, one
+  anonymous user) were deleted; the incident count is back to its
+  pre-test value.
+
 ## [Unreleased] — 2026-09-06: CWC river gauges arm Layer 1
 
 Stillness detection becomes a standby layer. `fl_risk_zones.active` — the
