@@ -1,4 +1,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Required for every network call the app makes (Supabase auth, REST,
+         realtime). Without it Android denies the app the network sandbox and
+         every DNS lookup fails with "Failed host lookup ... errno = 7" - which
+         is invisible in debug/profile builds because Flutter's own
+         debug/profile manifests inject INTERNET for you. Release builds do not. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <application
         android:label="SafeSphere Officer"
         android:name="${applicationName}"
