@@ -85,6 +85,14 @@
         </nav>
 
         <div id="panel-live" class="panel" role="tabpanel" aria-labelledby="panel-tab-live">
+        <!-- Why Layer 1 is watching at all, on the panel an officer actually
+             has open during an incident. The gauge detail lives in Setup, but
+             Setup is the configuration view - by design nobody looks at it
+             mid-response, so the one fact that explains the whole queue was
+             invisible exactly when it mattered. Read-only; the controls stay
+             in Setup. -->
+        <section id="arming-strip" class="arming-strip" aria-live="polite"></section>
+
         <section class="legend">
           <div class="legend-row"><span class="dot dot-sos"></span> SOS — public app</div>
           <div class="legend-row"><span class="dot dot-bystander"></span> bystander report</div>
