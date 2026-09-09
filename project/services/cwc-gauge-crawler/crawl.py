@@ -33,6 +33,7 @@ import json
 import os
 import sys
 import time
+import datetime
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -44,6 +45,9 @@ STATION_LOOKUP = "/iam/api/layer-station/"
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "http://kong:8000").rstrip("/")
 SERVICE_KEY = os.environ.get("SERVICE_ROLE_KEY", "")
 POLL_SECONDS = int(os.environ.get("POLL_SECONDS", "900"))
+# How far back an empty feed is sanity-checked against. Wider than one
+# poll interval so a single missed cycle does not blind the guard.
+RECENT_WINDOW_SECONDS = int(os.environ.get("RECENT_WINDOW_SECONDS", "5400"))
 ENRICH_PER_CYCLE = int(os.environ.get("ENRICH_PER_CYCLE", "5"))
 USER_AGENT = os.environ.get(
     "CRAWLER_UA",
@@ -101,6 +105,56 @@ def fetch_above_warning():
         log(f"CWC feed returned {type(rows).__name__}, expected a list — skipping this cycle")
         return None
     return rows
+
+
+def feed_collapsed_to_empty(feed_rows):
+    """True when an empty feed contradicts what we just saw.
+
+    fetch_above_warning() already refuses to act on an exception or a
+    non-list response. The remaining hole is an HTTP 200 carrying an
+    EMPTY list — a rate-limit or a server-side hiccup is indistinguishable
+    from "no river in India is above warning", and build_readings would
+    then manufacture NORMAL for every mapped gauge.
+
+    Observed 2026-09-09: a cycle 68 seconds after one reporting 120
+    stations at/above warning returned zero, and wrote NORMAL over four
+    gauges that were at DANGER. A river cannot fall from DANGER to
+    NORMAL in a minute. Left unguarded, a few such cycles inside the
+    six-hour grace window would stand a ward down mid-flood — the exact
+    failure this whole feature exists to prevent.
+
+    An empty feed IS legitimate in the dry season, so it is not rejected
+    outright: it is rejected only when recent stored readings say
+    otherwise. A real return to normal is gradual and survives one cycle
+    of scepticism; a failed fetch is not.
+    """
+    if feed_rows:
+        return False
+    try:
+        recent = db(
+            "/fl_gauge_readings"
+            "?status=in.(WARNING,DANGER,EXTREME)"
+            # quote(): the ISO timestamp's "+00:00" offset would otherwise
+            # be read as a space in a query string, and PostgREST answers
+            # 400. That failed safe (empty feed treated as suspect) but
+            # meant the guard never actually consulted the database, so a
+            # genuine dry-season empty feed could never be accepted and a
+            # gauge-armed ward could never stand down.
+            f"&observed_at=gte.{urllib.parse.quote(RECENT_WINDOW_ISO(), safe='')}"
+            "&select=station_code&limit=1"
+        ) or []
+    except Exception as exc:  # noqa: BLE001 - never let the guard itself kill a cycle
+        log(f"  could not check recent readings ({exc}); treating empty feed as suspect")
+        return True
+    return bool(recent)
+
+
+def RECENT_WINDOW_ISO():
+    """Start of the window an empty feed is checked against."""
+    return (
+        datetime.datetime.now(datetime.timezone.utc)
+        - datetime.timedelta(seconds=RECENT_WINDOW_SECONDS)
+    ).isoformat()
 
 
 def build_readings(feed_rows, mapped_codes):
@@ -187,6 +241,11 @@ def cycle():
     feed = fetch_above_warning()
     if feed is None:
         return  # rule: never act on a failed fetch
+
+    if feed_collapsed_to_empty(feed):
+        log("CWC feed came back EMPTY but gauges were above warning minutes ago "
+            "— treating as a failed fetch, skipping this cycle entirely")
+        return  # same rule as a failed fetch: never manufacture normality
 
     mapped = mapped_station_codes()
     readings = build_readings(feed, mapped)
