@@ -6,6 +6,7 @@ import 'package:sensors_plus/sensors_plus.dart';
 
 import '../services/checkin_service.dart';
 import '../services/location_service.dart';
+import '../services/motion_detector.dart';
 import '../services/supabase_service.dart';
 import 'bystander_tab.dart';
 import 'checkin_dialog.dart';
@@ -91,9 +92,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // last_motion_at bumps from a lightweight accelerometer threshold on
     // that same ~60s interval, batched so an idle-but-open app doesn't
     // spam the DB with every individual jostle.
+    //
+    // LOOPHOLE FIX (2026-09-09, tilted-phone blind spot): the threshold
+    // used to be computed inline off the L1 sum (|x|+|y|+|z|), which is
+    // not orientation-invariant — a tilted-but-motionless phone read as
+    // permanently moving, so Layer 1 silently never fired for it. The
+    // gate now lives in isRealMotion() (Euclidean norm), with the full
+    // explanation and a regression test beside it.
     _accelSub = accelerometerEventStream().listen((e) {
-      final magnitude = e.x.abs() + e.y.abs() + e.z.abs();
-      if ((magnitude - 9.8).abs() > 1.5) {
+      if (isRealMotion(e.x, e.y, e.z)) {
         _lastMotionAt = DateTime.now();
       }
     });
