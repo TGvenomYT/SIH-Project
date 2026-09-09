@@ -938,9 +938,48 @@ html, body {
 }
 .card-age-urgent .age-n { color: var(--esc); }
 
+/* The address is what a responder actually navigates by, so it reads at
+   full strength - above the coordinates, which stay available (they do
+   get read out over radio) but faint. */
+.cluster-card .detail-address {
+  font-size: 0.82rem;
+  color: var(--ink);
+  line-height: 1.35;
+}
+
 /* Coordinates stay available - a responder does sometimes read them out
    over radio - but they no longer compete with the age for attention. */
 .cluster-card .detail-coords {
   font-size: 0.72rem;
   color: var(--ink-faint);
 }
+
+/* ── Arming strip (Live panel) ──
+   Why Layer 1 is watching, on the panel that is open during a response.
+   Deliberately quiet: it is context for the incident queue below it, not
+   a competitor for attention with an escalated incident. */
+.arming-strip {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  padding: 0.55rem 0.7rem;
+  margin-bottom: 0.6rem;
+  border: 1px solid var(--rule, rgba(128, 128, 128, 0.25));
+  border-radius: 0.5rem;
+  font-size: 0.78rem;
+}
+.arming-strip:empty { display: none; }
+.arming-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: none;
+}
+/* Green = a machine armed this from live river data, which is the state
+   worth noticing. Amber = a person did. Grey = nothing is watching. */
+.arming-dot-gauge { background: var(--shelter); }
+.arming-dot-officer { background: var(--esc); }
+.arming-dot-idle { background: var(--ink-faint); }
+.arming-main { color: var(--ink); font-weight: 600; }
+.arming-detail { color: var(--ink-faint); }

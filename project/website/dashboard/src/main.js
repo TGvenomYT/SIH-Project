@@ -514,12 +514,23 @@ function startApp() {
         `</div>`
       : '';
     const coords = inc.lat != null ? `${inc.lat.toFixed(5)}, ${inc.lng.toFixed(5)}` : 'no location yet';
+    // Reverse-geocoded once at write time and stored, so it is still here
+    // when the geocoder isn't (see 2026-09-09_incident-address.sql). The
+    // coordinates line below is kept, not replaced: an address is what a
+    // responder navigates by, the coordinates and their error radius are
+    // what they judge precision by, and dropping either makes the card
+    // worse. Null address simply omits the line — never a blank or a
+    // "resolving..." placeholder that would age badly on screen.
+    const addressLine = inc.address
+      ? `<div class="detail detail-address">${escapeHtml(inc.address)}</div>`
+      : '';
     const age = timeAgo(inc.reported_at);
     const cardAnim = animate ? ' card-enter' : '';
     const style = animate ? ` style="--enter-i: ${idx}"` : '';
     return `<div class="cluster-card card-${inc.source}${inc.confidence === 'low' ? ' card-low' : ''}${cardAnim}"${style}>
       <div class="zone">${SOURCE_LABEL[inc.source]} — ${escapeHtml(inc.zone ?? 'unknown zone')} ${escBadge}${confBadge}${hazardBadge}</div>
       ${age ? `<div class="card-age${inc.escalation_level > 0 ? ' card-age-urgent' : ''}"><span class="age-n">${age}</span><span class="age-l">open · ${STATUS_LABEL[inc.status]}</span></div>` : ''}
+      ${addressLine}
       <div class="detail detail-coords">${coords} &middot; ±${Math.round(inc.accuracy_m ?? 0)}m (${fixQuality(inc.accuracy_m)})</div>
       ${inc.note ? `<div class="note">&ldquo;${escapeHtml(inc.note)}&rdquo;</div>` : ''}
       ${meshNote}
@@ -733,6 +744,52 @@ function startApp() {
     [latestGaugeStatus, gaugeCatalog] = await Promise.all([fetchZoneGaugeStatus(), fetchGaugeCatalog()]);
   }
 
+  // ── Arming strip (Live panel) ──
+  // The gauge block in Setup answers "which river governs this ward and
+  // what is it doing". This answers the only question an officer has
+  // mid-incident: is anything watching, and did a machine or a person
+  // decide that. Read-only on purpose — arming controls stay in Setup so
+  // nothing here can be fat-fingered during a response.
+  function renderArmingStrip() {
+    const el = document.getElementById('arming-strip');
+    if (!el) return;
+
+    const armed = latestZones.filter((z) => z.active);
+    const byGauge = armed.filter((z) => z.armed_source === 'gauge');
+
+    if (!armed.length) {
+      el.innerHTML =
+        '<span class="arming-dot arming-dot-idle"></span>' +
+        '<span class="arming-main">No ward armed — Layer 1 standing by</span>' +
+        '<span class="arming-detail">Stillness detection only runs inside an armed ward.</span>';
+      return;
+    }
+
+    // The worst live reading across every mapped gauge, ignoring stale
+    // ones — a stale gauge is being ignored by the arming logic too, so
+    // showing it here would overstate what the system is acting on.
+    const RANK = { EXTREME: 4, DANGER: 3, WARNING: 2 };
+    const worst = latestGaugeStatus
+      .filter((g) => !g.stale && RANK[g.status])
+      .sort((a, b) => RANK[b.status] - RANK[a.status] || (b.value ?? 0) - (a.value ?? 0))[0];
+
+    const detail = worst
+      ? `${escapeHtml(worst.gauge_name || worst.station_code)} ${escapeHtml(worst.status)}` +
+        `${worst.value != null ? ` &middot; ${worst.value} m` : ''}` +
+        `${worst.observed_at ? ` &middot; seen ${new Date(worst.observed_at).toLocaleTimeString()}` : ''}`
+      : 'No live river gauge reading — armed by officer.';
+
+    const dotCls = byGauge.length ? 'arming-dot-gauge' : 'arming-dot-officer';
+    const main =
+      `${armed.length} ward${armed.length === 1 ? '' : 's'} armed` +
+      (byGauge.length ? ` &middot; ${byGauge.length} by CWC gauge` : ' &middot; by officer');
+
+    el.innerHTML =
+      `<span class="arming-dot ${dotCls}"></span>` +
+      `<span class="arming-main">${main}</span>` +
+      `<span class="arming-detail">${detail}</span>`;
+  }
+
   async function loadAndRenderRiskZones() {
     // fl_hazard_zones() returns everything the plain zone list did, plus
     // the drawn footprint and whether it is hot right now — one source of
@@ -742,6 +799,7 @@ function startApp() {
     document.getElementById('risk-zone-list').innerHTML = latestZones.length
       ? latestZones.map(riskZoneRowHtml).join('')
       : '<p class="empty-state">No zones declared yet.</p>';
+    renderArmingStrip();
     renderMap(latestIncidents, latestSafePoints);
   }
 
