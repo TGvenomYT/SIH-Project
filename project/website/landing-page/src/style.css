@@ -49,25 +49,24 @@
 }
 
 :root {
-  --bg: #0b1210;
-  --panel: #101a17;
-  --panel-border: #1d2b27;
-  --ink: #e7ede9;
-  --ink-soft: #93a39c;
-  /* Lightened from #5c6d66 (2026-09-07): the old value measured 3.46:1 on
-     --bg and 3.24:1 on --panel, below the 4.5:1 WCAG AA floor for body text.
-     #70857c clears it on both (4.81 / 4.51) while staying well under
-     --ink-soft's 6.73, so the three ink levels still read as a hierarchy. */
-  --ink-faint: #70857c;
+  /* Official light theme (e-governance look) — matches the authority
+     dashboard. Chrome flipped to light with a navy primary; the brand/CTA
+     accent (--beacon) becomes official navy; source colours kept, with the
+     lightest (bystander) nudged darker so it reads on white. */
+  --bg: #eef2f7;
+  --panel: #ffffff;
+  --panel-border: #ccd6e2;
+  --ink: #0f2748;
+  --ink-soft: #45586f;
+  --ink-faint: #64768c;
   --sos: #d6489a;
-  --bystander: #5b8def;
+  --bystander: #2f6bd6;
   --cluster: #e2603f;
-  /* Dominant brand accent — life-vest yellow, the color of the flotation
-     and rescue gear this product is standing in for. Deliberately not one
-     of the three categorical source colors above, so it reads clearly as
-     "the button to press" rather than another data label. */
-  --beacon: #fdc500;
-  --beacon-ink: #1a1400;
+  --shelter: #1f9d57;
+  /* Dominant brand/CTA accent — now official navy so the whole site reads as
+     one government portal, consistent with the dashboard. */
+  --beacon: #0b3d91;
+  --beacon-ink: #ffffff;
   --font-display: "Big Shoulders Display", "Arial Narrow", sans-serif;
   --font-body: "Public Sans", ui-sans-serif, system-ui, sans-serif;
 }
@@ -135,9 +134,9 @@ a {
   position: relative;
   overflow: hidden;
   background:
-    repeating-radial-gradient(circle at 12% 18%, transparent 0, transparent 34px, rgba(231, 237, 233, 0.045) 35px, rgba(231, 237, 233, 0.045) 36px),
-    repeating-radial-gradient(circle at 90% 8%, transparent 0, transparent 46px, rgba(253, 197, 0, 0.05) 47px, rgba(253, 197, 0, 0.05) 48px),
-    repeating-radial-gradient(circle at 82% 78%, transparent 0, transparent 40px, rgba(91, 141, 239, 0.04) 41px, rgba(91, 141, 239, 0.04) 42px),
+    repeating-radial-gradient(circle at 12% 18%, transparent 0, transparent 34px, rgba(15, 39, 72, 0.06) 35px, rgba(15, 39, 72, 0.06) 36px),
+    repeating-radial-gradient(circle at 90% 8%, transparent 0, transparent 46px, rgba(11, 61, 145, 0.06) 47px, rgba(11, 61, 145, 0.06) 48px),
+    repeating-radial-gradient(circle at 82% 78%, transparent 0, transparent 40px, rgba(47, 107, 214, 0.05) 41px, rgba(47, 107, 214, 0.05) 42px),
     var(--bg);
 }
 /* Fades the contour pattern into the flat section background only at the
@@ -168,7 +167,7 @@ a {
   animation: hero-in 0.6s cubic-bezier(0.16, 0.8, 0.24, 1) both;
 }
 .nav.scrolled {
-  background: rgba(11, 18, 16, 0.78);
+  background: rgba(255, 255, 255, 0.85);
   backdrop-filter: blur(16px);
   box-shadow: 0 1px 0 var(--panel-border);
   padding-bottom: 1rem;
@@ -259,7 +258,7 @@ a {
 }
 .btn-primary:hover {
   filter: brightness(1.08);
-  box-shadow: 0 12px 28px -12px rgba(253, 197, 0, 0.5);
+  box-shadow: 0 12px 28px -12px rgba(11, 61, 145, 0.4);
 }
 .btn-ghost {
   border: 1px solid var(--panel-border);
@@ -624,3 +623,45 @@ main {
   .pipeline-sources { flex-direction: row; flex-wrap: wrap; }
   .pipeline-merge { display: none; }
 }
+
+/* ── Authority access page (/authority) ── */
+.authority-wrap {
+  min-height: calc(100vh - 9rem);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2rem 1.5rem;
+}
+.authority-card {
+  width: 100%;
+  max-width: 30rem;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 0.8rem;
+  padding: 2.2rem;
+  text-align: center;
+}
+.authority-card h1 {
+  font-family: "Big Shoulders Display", "Arial Narrow", sans-serif;
+  font-weight: 800;
+  text-transform: uppercase;
+  font-size: 2rem;
+  margin: 0.2rem 0 0.6rem;
+  color: var(--ink);
+}
+.authority-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  margin: 1.6rem 0 1rem;
+}
+.authority-actions .btn { width: 100%; text-align: center; }
+.authority-note {
+  font-size: 0.78rem;
+  color: var(--ink-soft);
+  margin: 0.4rem 0 0;
+  line-height: 1.4;
+}
+.footer-authority { margin-top: 0.4rem; }
+.footer-authority a { color: var(--ink-soft); text-decoration: none; }
+.footer-authority a:hover { color: var(--ink); }

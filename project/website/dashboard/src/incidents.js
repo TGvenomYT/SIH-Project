@@ -40,6 +40,15 @@ export const dispatchIncident = (id) => callRpc('fl_dispatch_incident', { p_id: 
 export const resolveIncident = (id) => callRpc('fl_resolve_incident', { p_id: id });
 export const reopenIncident = (id) => callRpc('fl_reopen_incident', { p_id: id });
 
+// Two-sided resolution: officer PROPOSES, victim CONFIRMS. proposeResolution
+// moves an incident to 'resolve_pending' (not 'resolved'); it only becomes
+// 'resolved' once the victim calls confirmResolution(id, true). A victim
+// answering false drops it back to 'dispatched'. forceResolve is the officer's
+// override for an unreachable victim (dead/submerged phone).
+export const proposeResolution = (id) => callRpc('fl_propose_resolution', { p_id: id });
+export const forceResolve = (id) => callRpc('fl_force_resolve', { p_id: id });
+export const confirmResolution = (id, safe) => callRpc('fl_confirm_resolution', { p_id: id, p_safe: safe });
+
 // Idempotent "background jobs" — see db/README.md: no pg_cron on this shared
 // instance, so every open dashboard/app polls these on an interval instead.
 // Safe to call redundantly from N concurrent clients by design.

@@ -49,29 +49,29 @@
 }
 
 :root {
-  --bg: #0b1210;
-  --panel: #101a17;
-  --panel-border: #1d2b27;
-  --ink: #e7ede9;
-  --ink-soft: #93a39c;
-  /* Lightened from #5c6d66 (2026-09-07): the old value measured 3.46:1 on
-     --bg and 3.24:1 on --panel, below the 4.5:1 WCAG AA floor for body text.
-     #70857c clears it on both (4.81 / 4.51) while staying well under
-     --ink-soft's 6.73, so the three ink levels still read as a hierarchy. */
-  --ink-faint: #70857c;
+  /* Official light theme (e-governance look). Chrome flipped to light with a
+     navy primary; the semantic incident/marker colours are kept (they already
+     sit on light OSM map tiles), with the two too-light-on-white hues nudged
+     darker and the escalation yellow moved to amber so it still reads on a
+     now-white sidebar. --ink levels preserve the same AA hierarchy on --panel. */
+  --bg: #eef2f7;
+  --panel: #ffffff;
+  --panel-border: #ccd6e2;
+  --ink: #0f2748;
+  --ink-soft: #45586f;
+  --ink-faint: #64768c;
+  --primary: #0b3d91;        /* official navy — actions, wordmark, active accents */
+  --primary-ink: #ffffff;
   --sos: #d6489a;
-  --bystander: #5b8def;
+  --bystander: #2f6bd6;
   --cluster: #e2603f;
   --cluster-low: #8a5a4a;
-  --resolved: #5a6b64;
-  --shelter: #59c46b;
-  --hospital: #ef5b5b;
-  /* Escalation now reads as the same "beacon" signal as the rest of the
-     product instead of a near-duplicate of --cluster's orange — the two
-     were too close to tell apart at a glance in the sidebar. */
-  --esc: #fdc500;
-  --beacon: #fdc500;
-  --beacon-ink: #1a1400;
+  --resolved: #5f7269;
+  --shelter: #1f9d57;
+  --hospital: #d92d3e;
+  --esc: #c2410c;
+  --beacon: #c2410c;
+  --beacon-ink: #ffffff;
   --font-display: "Big Shoulders Display", "Arial Narrow", sans-serif;
   --font-body: "Public Sans", ui-sans-serif, system-ui, sans-serif;
 }
@@ -129,7 +129,7 @@ html, body {
 }
 .auth-tab.active {
   color: var(--ink);
-  border-bottom-color: var(--bystander);
+  border-bottom-color: var(--primary);
 }
 
 .auth-form {
@@ -155,8 +155,8 @@ html, body {
 }
 .auth-submit {
   margin-top: 0.3rem;
-  background: var(--beacon);
-  color: var(--beacon-ink);
+  background: var(--primary);
+  color: var(--primary-ink);
   border: none;
   border-radius: 0.4rem;
   padding: 0.65rem 1rem;
@@ -229,6 +229,7 @@ html, body {
   font-size: 1.7rem;
   margin: 0;
   letter-spacing: 0.01em;
+  color: var(--primary);
 }
 .tagline {
   margin: 0.3rem 0 0;
@@ -430,7 +431,7 @@ html, body {
   color: var(--ink-soft);
 }
 .advance-btn, .reopen-btn {
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(15, 39, 72, 0.06);
   color: var(--ink);
   border: 1px solid var(--panel-border);
   border-radius: 0.3rem;
@@ -440,7 +441,7 @@ html, body {
   flex: none;
 }
 .advance-btn:hover, .reopen-btn:hover {
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(15, 39, 72, 0.12);
 }
 
 /* Inside a drawn, currently-active flood footprint — the reason the
@@ -541,7 +542,7 @@ html, body {
   padding: 0.4rem 0.5rem;
 }
 .inline-form button {
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(15, 39, 72, 0.06);
   color: var(--ink);
   border: 1px solid var(--panel-border);
   border-radius: 0.3rem;
@@ -728,7 +729,7 @@ html, body {
 
 /* ── Map ── */
 
-#map { flex: 1; background: #0d1513; }
+#map { flex: 1; background: #e6ebf1; }
 
 .device-dot { border-radius: 50%; border: 1px solid rgba(0, 0, 0, 0.4); }
 .device-dot.cluster-flagged { animation: pulse 1.6s ease-in-out infinite; }
@@ -983,3 +984,49 @@ html, body {
 .arming-dot-idle { background: var(--ink-faint); }
 .arming-main { color: var(--ink); font-weight: 600; }
 .arming-detail { color: var(--ink-faint); }
+
+/* Labelled time window (was unlabelled — users couldn't tell what the two
+   time fields were for). Label sits on its own line above the inputs. */
+.zone-window { flex-wrap: wrap; }
+.zone-window-label {
+  flex-basis: 100%;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--ink-soft);
+  margin-bottom: 0.2rem;
+}
+.zone-window-hint { font-weight: 400; color: var(--ink-faint); }
+
+/* ── Two-sided resolution ── */
+.status-pill-pending {
+  background: color-mix(in srgb, var(--esc) 18%, transparent);
+  color: var(--esc);
+  border: 1px solid color-mix(in srgb, var(--esc) 40%, transparent);
+}
+.force-resolve-btn {
+  background: transparent;
+  color: var(--ink-soft);
+  border: 1px solid var(--panel-border);
+  border-radius: 0.35rem;
+  padding: 0.3rem 0.7rem;
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+.force-resolve-btn:hover { color: var(--hospital); border-color: var(--hospital); }
+.pending-note {
+  margin-top: 0.5rem;
+  font-size: 0.75rem;
+  color: var(--ink-soft);
+  font-style: italic;
+}
+.badge-confirmed {
+  display: inline-block;
+  font-size: 0.62rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0.12rem 0.4rem;
+  border-radius: 0.25rem;
+  background: color-mix(in srgb, var(--shelter) 18%, transparent);
+  color: var(--shelter);
+}

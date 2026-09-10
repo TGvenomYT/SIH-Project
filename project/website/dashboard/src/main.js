@@ -10,11 +10,13 @@ import {
   dispatchIncident,
   resolveIncident,
   reopenIncident,
+  proposeResolution,
+  forceResolve,
   startBackgroundPolling,
   subscribeIncidents,
   subscribeIncidentCheckins,
 } from './incidents.js';
-import { setZoneActive, setZoneSeverity, declareZone, subscribeRiskZones } from './riskZones.js';
+import { setZoneActive, setZoneSeverity, declareZone, subscribeRiskZones, fetchRiskZones } from './riskZones.js';
 import {
   fetchSafePoints,
   addSafePoint,
@@ -52,11 +54,14 @@ const COLORS = {
 };
 
 const SOURCE_LABEL = { sos: 'SOS', bystander: 'Bystander report', cluster: 'Distress cluster' };
-const STATUS_LABEL = { new: 'New', acknowledged: 'Acknowledged', dispatched: 'Team dispatched', resolved: 'Resolved', cancelled: 'Cancelled' };
+const STATUS_LABEL = { new: 'New', acknowledged: 'Acknowledged', dispatched: 'Team dispatched', resolve_pending: 'Awaiting victim confirmation', resolved: 'Resolved', cancelled: 'Cancelled' };
+// The linear officer flow. 'dispatched' now PROPOSES a resolution rather than
+// closing it outright — the incident only registers as resolved once the
+// victim confirms they are safe (see resolve_pending handling below).
 const NEXT_ACTION = {
   new: { label: 'Acknowledge', fn: acknowledgeIncident },
   acknowledged: { label: 'Dispatch team', fn: dispatchIncident },
-  dispatched: { label: 'Mark resolved', fn: resolveIncident },
+  dispatched: { label: 'Mark resolved', fn: proposeResolution },
 };
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -538,17 +543,28 @@ function startApp() {
       ${checkinNote}
       ${cancelNote}
       <div class="card-footer">
-        <span class="status-pill">${STATUS_LABEL[inc.status]}</span>
-        ${next ? `<button type="button" class="advance-btn" data-id="${inc.id}" data-action="${inc.status}">${next.label}</button>` : ''}
+        <span class="status-pill${inc.status === 'resolve_pending' ? ' status-pill-pending' : ''}">${STATUS_LABEL[inc.status]}</span>
+        ${
+          inc.status === 'resolve_pending'
+            ? `<button type="button" class="force-resolve-btn" data-id="${inc.id}">Victim unreachable — close anyway</button>`
+            : next
+              ? `<button type="button" class="advance-btn" data-id="${inc.id}" data-action="${inc.status}">${next.label}</button>`
+              : ''
+        }
       </div>
+      ${inc.status === 'resolve_pending' ? '<div class="detail pending-note">Resolution proposed — waiting for the victim to confirm they are safe. If they report still in danger, this returns to dispatched.</div>' : ''}
     </div>`;
   }
 
   function resolvedCardHtml(inc, idx = 0, animate = false) {
     const cardAnim = animate ? ' card-enter' : '';
     const style = animate ? ` style="--enter-i: ${idx}"` : '';
+    const confirmedBadge =
+      inc.victim_response === 'safe'
+        ? '<span class="badge-confirmed">victim confirmed safe</span>'
+        : '<span class="badge-manual">closed by officer</span>';
     return `<div class="cluster-card card-resolved${cardAnim}"${style}>
-      <div class="zone">${SOURCE_LABEL[inc.source]} — ${escapeHtml(inc.zone ?? 'unknown zone')}</div>
+      <div class="zone">${SOURCE_LABEL[inc.source]} — ${escapeHtml(inc.zone ?? 'unknown zone')} ${confirmedBadge}</div>
       <div class="detail">resolved ${new Date(inc.resolved_at).toLocaleTimeString()}</div>
       <div class="card-footer">
         <span class="status-pill">Resolved</span>
@@ -596,6 +612,20 @@ function startApp() {
   }
 
   document.getElementById('incident-list').addEventListener('click', async (e) => {
+    const forceBtn = e.target.closest('.force-resolve-btn');
+    if (forceBtn) {
+      if (!confirm('Close this incident WITHOUT the victim confirming they are safe? Use this only when the victim is genuinely unreachable (dead/submerged phone).')) return;
+      forceBtn.disabled = true;
+      try {
+        await forceResolve(forceBtn.dataset.id);
+        await loadAndRenderIncidents();
+      } catch (err) {
+        console.error(err);
+        alert('Could not close — check the console.');
+        forceBtn.disabled = false;
+      }
+      return;
+    }
     const btn = e.target.closest('.advance-btn');
     if (!btn) return;
     const action = NEXT_ACTION[btn.dataset.action];
@@ -655,9 +685,10 @@ function startApp() {
       ${gaugeBlockHtml(z)}
       <div class="zone-hazard-row">
         <button type="button" class="zone-draw" data-zone="${escapeAttr(z.zone)}">${hasFootprint ? 'Redraw' : 'Draw'} footprint</button>
-        ${hasFootprint ? `<button type="button" class="zone-clear" data-zone="${escapeAttr(z.zone)}">Clear</button>` : ''}
+        ${hasFootprint ? `<button type="button" class="zone-clear" data-zone="${escapeAttr(z.zone)}">Remove footprint</button>` : ''}
         ${hasFootprint && z.hazard_now ? '<span class="badge-hazard">hazard live</span>' : ''}
         <label class="zone-window">
+          <span class="zone-window-label">Active hours <span class="zone-window-hint">— blank = 24/7</span></span>
           <input type="time" class="zone-window-start" data-zone="${escapeAttr(z.zone)}" value="${timeValue(z.window_start_ist)}" />
           <span>–</span>
           <input type="time" class="zone-window-end" data-zone="${escapeAttr(z.zone)}" value="${timeValue(z.window_end_ist)}" />
@@ -794,7 +825,16 @@ function startApp() {
     // fl_hazard_zones() returns everything the plain zone list did, plus
     // the drawn footprint and whether it is hot right now — one source of
     // truth for the sidebar and the map overlay both.
-    [latestHazards] = await Promise.all([fetchHazardZones(), loadGauges()]);
+    // fl_hazard_zones() does NOT carry armed_source/auto_armed_at, so merge
+    // those from fl_risk_zones — otherwise the "armed by CWC gauge" vs "armed
+    // by officer" badge is always wrong (it fell through to "officer" for a
+    // gauge-armed ward like Zone D).
+    const [hazards, , zoneMeta] = await Promise.all([fetchHazardZones(), loadGauges(), fetchRiskZones()]);
+    const zoneMetaByName = new Map((zoneMeta || []).map((z) => [z.zone, z]));
+    latestHazards = hazards.map((z) => {
+      const m = zoneMetaByName.get(z.zone);
+      return m ? { ...z, armed_source: m.armed_source, auto_armed_at: m.auto_armed_at } : z;
+    });
     latestZones = latestHazards;
     document.getElementById('risk-zone-list').innerHTML = latestZones.length
       ? latestZones.map(riskZoneRowHtml).join('')
@@ -845,10 +885,20 @@ function startApp() {
       `Drawing the flood footprint for <b>${escapeHtml(hazardDraft.zone)}</b> — click the map to add corners ` +
       `(${pts.length} placed, 3 needed). ` +
       `<button type="button" id="hazard-save" ${pts.length < 3 ? 'disabled' : ''}>Save footprint</button> ` +
+      `<button type="button" id="hazard-undo" ${pts.length === 0 ? 'disabled' : ''}>Undo point</button> ` +
       `<button type="button" id="hazard-cancel">Cancel</button>`;
     hint.classList.remove('hidden');
 
     document.getElementById('hazard-cancel').addEventListener('click', cancelHazardDraft);
+    const undoBtn = document.getElementById('hazard-undo');
+    if (undoBtn) {
+      undoBtn.addEventListener('click', () => {
+        if (hazardDraft && hazardDraft.points.length) {
+          hazardDraft.points.pop();
+          renderHazardDraft();
+        }
+      });
+    }
     const saveBtn = document.getElementById('hazard-save');
     if (saveBtn) {
       saveBtn.addEventListener('click', async () => {

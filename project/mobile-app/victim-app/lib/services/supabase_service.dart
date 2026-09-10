@@ -192,6 +192,21 @@ class SupabaseService {
     return IncidentStatus.fromJson(row as Map<String, dynamic>);
   }
 
+  /// Two-sided resolution: a responder proposes closing the incident
+  /// ('resolve_pending'); the victim confirms here. safe=true registers it
+  /// resolved (the "won" path); safe=false sends it back to 'dispatched'
+  /// because the victim reports they are still in danger.
+  Future<IncidentStatus> confirmResolution({
+    required String incidentId,
+    required bool safe,
+  }) async {
+    final row = await client.rpc('fl_confirm_resolution', params: {
+      'p_id': incidentId,
+      'p_safe': safe,
+    });
+    return IncidentStatus.fromJson(row as Map<String, dynamic>);
+  }
+
   Future<IncidentStatus> fetchIncidentStatus(String id) async {
     final row = await client.from('fl_incidents').select('id, status, cancel_requested_at').eq('id', id).single();
     return IncidentStatus.fromJson(row);

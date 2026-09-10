@@ -49,6 +49,7 @@ class _SosTabState extends State<SosTab> with SingleTickerProviderStateMixin {
   String? _incidentId;
   Future<LocationFix?>? _fixFuture;
   bool _cancelRequested = false;
+  bool _confirming = false;
   IncidentStatus? _finalStatus;
   RealtimeChannel? _watchChannel;
   StreamSubscription<OutboxEvent>? _outboxSub;
@@ -442,12 +443,19 @@ class _SosTabState extends State<SosTab> with SingleTickerProviderStateMixin {
 
   Widget _buildSettled() {
     final status = _finalStatus?.status ?? 'unknown';
+
+    // Two-sided resolution: the responder has proposed closing this. Ask the
+    // victim to confirm they are actually safe before it registers resolved.
+    if (status == 'resolve_pending') {
+      return _buildResolveConfirm();
+    }
+
     final label = switch (status) {
       'cancelled' => 'Cancelled — no responders were dispatched.',
       'new' => 'Sent. Waiting for a responder to acknowledge.',
       'acknowledged' => 'Acknowledged — responders are coordinating.',
       'dispatched' => 'Team dispatched — help is on the way.',
-      'resolved' => 'Marked resolved by a responder.',
+      'resolved' => 'Marked resolved — you confirmed you are safe.',
       _ => 'Status unknown — check your connection.',
     };
     final cancelButNotCancelled = _cancelRequested && status != 'cancelled';
@@ -474,6 +482,75 @@ class _SosTabState extends State<SosTab> with SingleTickerProviderStateMixin {
         ElevatedButton(onPressed: _reset, child: const Text('Back')),
       ],
     );
+  }
+
+  Widget _buildResolveConfirm() {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Icon(Icons.help_outline, size: 48, color: Color(0xFFC2410C)),
+        const SizedBox(height: 12),
+        const Text(
+          'A responder believes you are now safe.',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 18, color: Colors.white, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Please confirm so we can close this — or tell us if you still need help.',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: Colors.white54, fontSize: 13),
+        ),
+        const SizedBox(height: 24),
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton.icon(
+            onPressed: _confirming ? null : () => _confirmResolution(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF1F9D57),
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(vertical: 14),
+            ),
+            icon: const Icon(Icons.check_circle),
+            label: const Text("I'm safe"),
+          ),
+        ),
+        const SizedBox(height: 10),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            onPressed: _confirming ? null : () => _confirmResolution(false),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: const Color(0xFFD6489A),
+              side: const BorderSide(color: Color(0xFFD6489A)),
+              padding: const EdgeInsets.symmetric(vertical: 14),
+            ),
+            icon: const Icon(Icons.warning_amber_rounded),
+            label: const Text('Still in danger'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _confirmResolution(bool safe) async {
+    if (_incidentId == null) return;
+    setState(() => _confirming = true);
+    try {
+      final status = await widget.supabaseService.confirmResolution(
+        incidentId: _incidentId!,
+        safe: safe,
+      );
+      if (!mounted) return;
+      setState(() => _finalStatus = status);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not send your response — try again. ($e)')),
+      );
+    } finally {
+      if (mounted) setState(() => _confirming = false);
+    }
   }
 
   Widget _cancelButton(VoidCallback onPressed) {
